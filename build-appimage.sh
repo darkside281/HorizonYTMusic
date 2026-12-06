@@ -203,8 +203,13 @@ if [[ ! -f "$RUNTIME_CACHE" ]]; then
   curl -fL "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64" -o "$RUNTIME_CACHE"
 fi
 
+UPDATE_INFO="gh-releases-zsync|darkside281|HorizonYTMusic|latest|Horizon-YT-Music-*x86_64.AppImage.zsync"
+
 echo "Building $OUT_APPIMAGE..."
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --runtime-file "$RUNTIME_CACHE" "$APPDIR" "$OUT_APPIMAGE"
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" \
+  --runtime-file "$RUNTIME_CACHE" \
+  -u "$UPDATE_INFO" \
+  "$APPDIR" "$OUT_APPIMAGE"
 chmod +x "$OUT_APPIMAGE"
 
 TARGET_DIR="/home/david/Documents/Project Work/YT Music"

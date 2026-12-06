@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>100% Free &amp; Open Source</strong> &nbsp;·&nbsp; <strong>No Paywalls or Pro Tiers</strong> &nbsp;·&nbsp; <strong>No Telemetry</strong> &nbsp;·&nbsp; <strong>Native Google Sign-In</strong> &nbsp;·&nbsp; <strong>~1 MB AppImage</strong>
+  <strong>100% Free &amp; Open Source</strong> &nbsp;·&nbsp; <strong>No Paywalls or Pro Tiers</strong> &nbsp;·&nbsp; <strong>No Telemetry</strong> &nbsp;·&nbsp; <strong>Gear Lever / AppImageUpdate Ready</strong> &nbsp;·&nbsp; <strong>~1 MB AppImage</strong>
 </p>
 
 ---
@@ -42,6 +42,8 @@ Download `Horizon-YT-Music-x86_64.AppImage` from [Releases](https://github.com/d
 chmod +x Horizon-YT-Music-x86_64.AppImage
 ./Horizon-YT-Music-x86_64.AppImage
 ```
+**Auto-Updates with Gear Lever / AppImageUpdate:**
+The AppImage includes embedded `gh-releases-zsync` update metadata (`darkside281/HorizonYTMusic`). Drag it into **[Gear Lever](https://flathub.org/apps/it.mijorus.gearlever)** (or use `appimageupdatetool`) for automatic one-click updates from GitHub Releases.
 
 ### Option 2: Run or Build from Source
 ```bash
