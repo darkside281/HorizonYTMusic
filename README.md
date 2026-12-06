@@ -63,11 +63,25 @@ The AppImage includes embedded `gh-releases-zsync` update metadata (`darkside281
 ### Arch / CachyOS (KDE Plasma & Hyprland)
 ```bash
 sudo pacman -S chromium python-pyqt6 fuse2
-# Optional: EasyEffects + Hide to Tray on KDE
-sudo pacman -S easyeffects kdotool
+# Optional: EasyEffects, MPRIS media controls (Hyprland), and Hide to Tray (KDE)
+sudo pacman -S easyeffects playerctl kdotool
 ```
-- **Hyprland / Sway:** Native Wayland is selected automatically on non-KDE Wayland sessions.
 - **KDE Plasma:** XWayland is selected by default so the bottom taskbar shows the custom Horizon aurora icon (you can switch between XWayland and Native Wayland anytime in **Studio → Desktop**).
+- **Hyprland / Sway:** Native Wayland is selected automatically on non-KDE Wayland sessions.
+  - **System Tray in Waybar:** Make sure `python-pyqt6` and `playerctl` are installed, and enable `"tray"` in `~/.config/waybar/config.jsonc`:
+    ```jsonc
+    "modules-right": ["tray", "pulseaudio", "clock"],
+    "tray": {
+      "icon-size": 18,
+      "spacing": 8
+    }
+    ```
+    Then reload Waybar (`pkill -SIGUSR2 waybar`).
+  - **Floating Mini-Player Window Rule (`~/.config/hypr/hyprland.conf`):** To prevent Hyprland from tiling the pop-out mini-player:
+    ```conf
+    windowrulev2 = float, class:^(python3)$
+    windowrulev2 = pin, class:^(python3)$
+    ```
 
 ### Fedora (Workstation GNOME & KDE Spin)
 ```bash
