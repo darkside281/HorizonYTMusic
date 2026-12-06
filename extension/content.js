@@ -460,7 +460,8 @@
 
     const hiResArt = getHiResArtwork(info.artworkUrl);
     const trayKey = `${info.title}|${info.artist}|${hiResArt}|${isPlaying}|${Math.floor(posSec)}|${Math.floor(durSec)}`;
-    if (trayKey !== lastTraySyncKey || isPlaying || forceResetPos) {
+    const forcePoll = trayKey !== lastTraySyncKey || isPlaying || forceResetPos || (Date.now() % 1000 < 600);
+    if (forcePoll) {
       lastTraySyncKey = trayKey;
       chrome.runtime
         .sendMessage({
@@ -479,6 +480,16 @@
           if (res && typeof res.seekTo === 'number') {
             window.dispatchEvent(new CustomEvent('ytmd-seek', { detail: res.seekTo }));
             setTimeout(() => syncTrayNow(false), 150);
+          }
+          if (res && typeof res.mediaCommand === 'string' && res.mediaCommand) {
+            const selMap = {
+              PlayPause: '#play-pause-button',
+              Next: '.next-button',
+              Previous: '.previous-button',
+            };
+            const btn = document.querySelector(selMap[res.mediaCommand] || '');
+            if (btn) btn.click();
+            setTimeout(() => syncTrayNow(false), 180);
           }
         })
         .catch(() => {});

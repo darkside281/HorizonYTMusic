@@ -70,7 +70,30 @@ def find_mpris_bus(target_pid: int | None) -> str | None:
     return candidates[0]
 
 
+def get_profile_dir() -> str:
+    override = os.environ.get("HORIZON_PROFILE_DIR")
+    if override:
+        return override
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        return os.path.join(base, "HorizonYTMusic", "profile")
+    return os.path.join(
+        os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+        "ytmusic-linux-profile",
+    )
+
+
 def send_mpris(method: str, target_pid: int | None) -> None:
+    if sys.platform == "win32":
+        try:
+            cmd_file = os.path.join(get_profile_dir(), "media-command")
+            os.makedirs(os.path.dirname(cmd_file), exist_ok=True)
+            with open(cmd_file, "w", encoding="utf-8") as f:
+                f.write(method)
+        except OSError:
+            pass
+        return
+
     # 1. KDE Plasma 6 (qdbus6)
     if shutil.which("qdbus6"):
         bus = find_mpris_bus(target_pid)
@@ -129,11 +152,7 @@ def send_mpris(method: str, target_pid: int | None) -> None:
 
 
 def get_now_playing_file() -> str:
-    return os.path.join(
-        os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
-        "ytmusic-linux-profile",
-        "now-playing.json",
-    )
+    return os.path.join(get_profile_dir(), "now-playing.json")
 
 
 def format_time(sec: float) -> str:
@@ -224,6 +243,42 @@ def get_mpris_state(target_pid: int | None) -> dict:
 
 def control_ytm_window(action: str) -> None:
     """Hide to tray (skip taskbar + minimize) or restore the YouTube Music window."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            SW_HIDE = 0
+            SW_SHOW = 5
+            SW_RESTORE = 9
+
+            matched: list[int] = []
+
+            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            def enum_cb(hwnd, _lparam):
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length > 0:
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buf, length + 1)
+                    title = buf.value
+                    if "YouTube Music" in title and "Horizon YT Music" not in title:
+                        matched.append(hwnd)
+                return True
+
+            user32.EnumWindows(enum_cb, 0)
+            for hwnd in matched:
+                if action == "minimize":
+                    user32.ShowWindow(hwnd, SW_HIDE)
+                else:
+                    user32.ShowWindow(hwnd, SW_SHOW)
+                    if user32.IsIconic(hwnd):
+                        user32.ShowWindow(hwnd, SW_RESTORE)
+                    user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        return
+
     kdotool = shutil.which("kdotool")
     if kdotool:
         try:
@@ -273,6 +328,25 @@ def control_ytm_window(action: str) -> None:
 
 
 def pid_alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return exit_code.value == STILL_ACTIVE
+                return False
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
     try:
         os.kill(pid, 0)
         return True
@@ -811,20 +885,19 @@ class MiniPlayerPopup(QWidget):
         self.activateWindow()
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--pid", type=int, default=0)
     parser.add_argument("--icons-dir", type=str, default="")
     parser.add_argument("--state-file", type=str, default="")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Horizon YT Music")
 
     state_file = args.state_file or os.path.join(
-        os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
-        "ytmusic-linux-profile",
+        get_profile_dir(),
         "tray-icon-style",
     )
 
@@ -891,10 +964,21 @@ def main() -> int:
 
     def quit_all():
         if args.pid and pid_alive(args.pid):
-            try:
-                os.kill(args.pid, signal.SIGTERM)
-            except OSError:
-                pass
+            if sys.platform == "win32":
+                try:
+                    subprocess.Popen(
+                        ["taskkill", "/PID", str(args.pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                except Exception:
+                    pass
+            else:
+                try:
+                    os.kill(args.pid, signal.SIGTERM)
+                except OSError:
+                    pass
         popup.hide()
         tray.hide()
         app.quit()

@@ -5,7 +5,7 @@
 <h1 align="center">Horizon YT Music</h1>
 
 <p align="center">
-  A clean, fast, customizable standalone YouTube Music desktop app for Linux — designed with live aurora themes, Spotify 3-Pane &amp; Ambient layouts, native EasyEffects PipeWire integration, a 5-band EQ &amp; visualizer, and a floating Qt6 system tray mini-player.
+  A clean, fast, customizable standalone YouTube Music desktop app for Linux &amp; Windows — designed with live aurora themes, Spotify 3-Pane &amp; Ambient layouts, native EasyEffects PipeWire integration, a 5-band EQ &amp; visualizer, and a floating Qt6 system tray mini-player.
 </p>
 
 <p align="center">
@@ -36,7 +36,7 @@
 
 ## Quick Start
 
-### Option 1: AppImage (Recommended)
+### Option 1: Linux AppImage (Recommended)
 Download `Horizon-YT-Music-x86_64.AppImage` from [Releases](https://github.com/darkside281/HorizonYTMusic/releases), make it executable, and run it:
 ```bash
 chmod +x Horizon-YT-Music-x86_64.AppImage
@@ -45,7 +45,13 @@ chmod +x Horizon-YT-Music-x86_64.AppImage
 **Auto-Updates with Gear Lever / AppImageUpdate:**
 The AppImage includes embedded `gh-releases-zsync` update metadata (`darkside281/HorizonYTMusic`). Drag it into **[Gear Lever](https://flathub.org/apps/it.mijorus.gearlever)** (or use `appimageupdatetool`) for automatic one-click updates from GitHub Releases.
 
-### Option 2: Run or Build from Source
+### Option 2: Windows (Installer or Portable ZIP)
+Download either `Horizon-YT-Music-Setup-x64.exe` (standard installer with Start Menu & Desktop shortcuts) or `Horizon-YT-Music-Windows-Portable.zip` from [Releases](https://github.com/darkside281/HorizonYTMusic/releases):
+- Requires a Chromium-based browser installed — **Brave** or **Chromium** is recommended (Vivaldi, Edge, and Chrome are also detected automatically).
+- Because the Windows binary is unsigned, Windows SmartScreen may show *"Windows protected your PC"* on first launch — click **More info → Run anyway**.
+- Includes the full Studio drawer, themes, Spotify 3-Pane & Ambient layouts, 5-band EQ, visualizer, Hide to Tray, Autostart on Login, and the floating Qt6 system tray mini-player (with clickable aurora seek bar).
+
+### Option 3: Run or Build from Source (Linux)
 ```bash
 # Run directly
 ./launch.sh

@@ -11,10 +11,55 @@ import urllib.request
 
 
 def get_profile_dir() -> str:
+    override = os.environ.get("HORIZON_PROFILE_DIR")
+    if override:
+        return override
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        return os.path.join(base, "HorizonYTMusic", "profile")
     return os.path.join(
         os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
         "ytmusic-linux-profile",
     )
+
+
+def control_windows_ytm(action: str) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        SW_HIDE = 0
+        SW_SHOW = 5
+        SW_RESTORE = 9
+
+        matched: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def enum_cb(hwnd, _lparam):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value
+                if "YouTube Music" in title and "Horizon YT Music" not in title:
+                    matched.append(hwnd)
+            return True
+
+        user32.EnumWindows(enum_cb, 0)
+        for hwnd in matched:
+            if action == "minimizeWindow":
+                user32.ShowWindow(hwnd, SW_HIDE)
+            else:
+                user32.ShowWindow(hwnd, SW_SHOW)
+                if user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, SW_RESTORE)
+                user32.SetForegroundWindow(hwnd)
+        return bool(matched)
+    except Exception:
+        return False
 
 
 def find_easyeffects_cmd() -> list[str] | None:
@@ -90,6 +135,8 @@ def run_easyeffects(base_cmd: list[str], args: list[str]) -> str:
 
 
 def get_status() -> dict:
+    if sys.platform == "win32":
+        return {"installed": False, "running": False, "presets": [], "activePreset": "", "bypassed": False, "platform": "win32"}
     cmd = find_easyeffects_cmd()
     if not cmd:
         return {"installed": False, "running": False, "presets": [], "activePreset": "", "bypassed": False}
@@ -189,7 +236,16 @@ def handle_message(msg: dict) -> dict:
                     os.remove(seek_file)
                 except Exception:
                     seek_to = None
-            return {"ok": True, "seekTo": seek_to}
+            media_cmd = None
+            cmd_file = os.path.join(get_profile_dir(), "media-command")
+            if os.path.exists(cmd_file):
+                try:
+                    with open(cmd_file, "r", encoding="utf-8") as f:
+                        media_cmd = f.read().strip()
+                    os.remove(cmd_file)
+                except Exception:
+                    media_cmd = None
+            return {"ok": True, "seekTo": seek_to, "mediaCommand": media_cmd}
         except OSError as err:
             return {"ok": False, "error": str(err)}
 
@@ -220,6 +276,31 @@ def handle_message(msg: dict) -> dict:
     if action == "setAutostart":
         enabled = bool(msg.get("enabled"))
         start_hidden = bool(msg.get("startHidden"))
+        if sys.platform == "win32":
+            try:
+                import winreg
+
+                run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0, winreg.KEY_SET_VALUE) as key:
+                    if not enabled:
+                        try:
+                            winreg.DeleteValue(key, "HorizonYTMusic")
+                        except FileNotFoundError:
+                            pass
+                        return {"ok": True, "enabled": False, "startHidden": start_hidden}
+
+                    exe_path = ""
+                    exe_file = os.path.join(get_profile_dir(), "exe-path")
+                    if os.path.exists(exe_file):
+                        with open(exe_file, "r", encoding="utf-8") as f:
+                            exe_path = f.read().strip()
+                    if not exe_path:
+                        exe_path = sys.executable
+                    cmd_val = f'"{exe_path}" --start-hidden' if start_hidden else f'"{exe_path}"'
+                    winreg.SetValueEx(key, "HorizonYTMusic", 0, winreg.REG_SZ, cmd_val)
+                return {"ok": True, "enabled": True, "startHidden": start_hidden}
+            except Exception as err:
+                return {"ok": False, "error": str(err)}
         autostart_dir = os.path.join(
             os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
             "autostart",
@@ -275,6 +356,8 @@ def handle_message(msg: dict) -> dict:
             return {"ok": False, "error": str(err)}
 
     if action in ("minimizeWindow", "showWindow"):
+        if sys.platform == "win32":
+            return {"ok": control_windows_ytm(action)}
         kdotool = shutil.which("kdotool")
         xdotool = shutil.which("xdotool")
         ok = False
@@ -376,6 +459,11 @@ def send_native_message(obj: dict) -> None:
 
 
 def main() -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
     while True:
         try:
             msg = read_native_message()
