@@ -52,8 +52,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message?.type === 'checkUpdates') {
     (async () => {
+      const currentVersion = chrome.runtime.getManifest().version || '2.3.0';
+      // 1. Try native Python host first (immune to Chromium host_permission caching)
+      const nativeRes = await queryEasyEffects({ action: 'checkUpdates' });
+      if (nativeRes?.ok && nativeRes.latestVersion) {
+        sendResponse({
+          ok: true,
+          currentVersion,
+          latestVersion: nativeRes.latestVersion,
+          hasUpdate: compareSemver(nativeRes.latestVersion, currentVersion) > 0,
+          releaseUrl: nativeRes.releaseUrl || 'https://github.com/darkside281/HorizonYTMusic/releases/latest',
+        });
+        return;
+      }
+      // 2. Fallback to browser fetch
       try {
-        const currentVersion = chrome.runtime.getManifest().version || '2.3.0';
         const res = await fetch('https://api.github.com/repos/darkside281/HorizonYTMusic/releases/latest', {
           headers: { Accept: 'application/vnd.github+json' },
         });
@@ -63,16 +76,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         }
         const data = await res.json();
         const latestVersion = String(data.tag_name || '').replace(/^v/i, '');
-        const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
         sendResponse({
           ok: true,
           currentVersion,
           latestVersion: latestVersion || currentVersion,
-          hasUpdate,
+          hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
           releaseUrl: data.html_url || 'https://github.com/darkside281/HorizonYTMusic/releases/latest',
         });
       } catch (err) {
-        sendResponse({ ok: false, currentVersion: chrome.runtime.getManifest().version || '2.3.0', error: String(err) });
+        sendResponse({ ok: false, currentVersion, error: String(err) });
       }
     })();
     return true;

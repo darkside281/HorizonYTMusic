@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.request
 
 
 def get_profile_dir() -> str:
@@ -197,6 +198,23 @@ def handle_message(msg: dict) -> dict:
             write_profile_file("popout-trigger", "1")
             return {"ok": True}
         except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "checkUpdates":
+        try:
+            req = urllib.request.Request(
+                "https://api.github.com/repos/darkside281/HorizonYTMusic/releases/latest",
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "Horizon-YT-Music",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            latest = str(data.get("tag_name") or "").lstrip("vV")
+            release_url = data.get("html_url") or "https://github.com/darkside281/HorizonYTMusic/releases/latest"
+            return {"ok": True, "latestVersion": latest, "releaseUrl": release_url}
+        except Exception as err:
             return {"ok": False, "error": str(err)}
 
     if action == "setAutostart":
