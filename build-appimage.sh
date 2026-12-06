@@ -45,18 +45,31 @@ HOST_DIR="$PROFILE_DIR/NativeMessagingHosts"
 EXT_ID="ngohlppmmjicohadoeenibfbhmeidjnk"
 
 find_browser() {
-  for bin in chromium chromium-browser google-chrome-stable google-chrome brave brave-browser; do
+  for bin in chromium chromium-browser ungoogled-chromium brave brave-browser google-chrome-stable google-chrome vivaldi vivaldi-stable microsoft-edge-stable; do
     if command -v "$bin" >/dev/null 2>&1; then
       command -v "$bin"
       return
     fi
   done
+  if command -v flatpak >/dev/null 2>&1; then
+    for appid in org.chromium.Chromium com.brave.Browser com.google.Chrome; do
+      if flatpak info "$appid" >/dev/null 2>&1; then
+        echo "flatpak:$appid"
+        return
+      fi
+    done
+  fi
   echo ""
+}
+
+notify_err() {
+  echo "Error: $1" >&2
+  command -v notify-send >/dev/null 2>&1 && notify-send -u critical "Horizon YT Music" "$1" || true
 }
 
 BROWSER_BIN="$(find_browser)"
 if [[ -z "$BROWSER_BIN" ]]; then
-  echo "Error: No Chromium-based browser found (install chromium, google-chrome, or brave)." >&2
+  notify_err "No Chromium-based browser found. Install Chromium (e.g. sudo pacman -S chromium) or Brave."
   exit 1
 fi
 
@@ -120,9 +133,19 @@ DESKEOF
 
 export CHROME_DESKTOP="ytmusic-linux.desktop"
 
-OZONE_PLATFORM="x11"
-if [[ -f "$PROFILE_DIR/display-backend" ]] && [[ "$(cat "$PROFILE_DIR/display-backend" 2>/dev/null)" == "wayland" ]]; then
+# Default to XWayland on KDE (for custom taskbar icon), Native Wayland on Hyprland/Sway/pure Wayland
+if [[ -z "${DISPLAY:-}" ]] || [[ "${XDG_CURRENT_DESKTOP:-}" != *KDE* && -n "${WAYLAND_DISPLAY:-}" ]]; then
   OZONE_PLATFORM="wayland"
+else
+  OZONE_PLATFORM="x11"
+fi
+if [[ -f "$PROFILE_DIR/display-backend" ]]; then
+  SAVED_BACKEND="$(cat "$PROFILE_DIR/display-backend" 2>/dev/null || true)"
+  if [[ "$SAVED_BACKEND" == "wayland" ]]; then
+    OZONE_PLATFORM="wayland"
+  elif [[ "$SAVED_BACKEND" == "x11" && -n "${DISPLAY:-}" ]]; then
+    OZONE_PLATFORM="x11"
+  fi
 fi
 
 STARTUP_MODE="maximized"
@@ -145,7 +168,12 @@ for arg in "$@"; do
   fi
 done
 
-"$BROWSER_BIN" \
+BROWSER_CMD=("$BROWSER_BIN")
+if [[ "$BROWSER_BIN" == flatpak:* ]]; then
+  BROWSER_CMD=(flatpak run --filesystem="$PROFILE_DIR" --filesystem="$RUNTIME_DIR" "${BROWSER_BIN#flatpak:}")
+fi
+
+"${BROWSER_CMD[@]}" \
   --app="https://music.youtube.com" \
   --user-data-dir="$PROFILE_DIR" \
   --load-extension="$RUNTIME_DIR/extension" \
@@ -155,12 +183,16 @@ done
   --no-first-run \
   --no-default-browser-check \
   "${STARTUP_FLAGS[@]}" \
-  "${PASS_ARGS[@]}" &
+  "${PASS_ARGS[@]}" 2>"$PROFILE_DIR/last-launch.log" &
 CHROME_PID=$!
 
 # Start native KDE/Qt6 system tray icon (auto-exits when Chromium closes)
 if command -v python3 >/dev/null 2>&1 && [[ -f "$RUNTIME_DIR/tray/tray.py" ]]; then
-  QT_QPA_PLATFORM=xcb python3 "$RUNTIME_DIR/tray/tray.py" --pid "$CHROME_PID" --icons-dir "$RUNTIME_DIR/assets" --state-file "$PROFILE_DIR/tray-icon-style" >/dev/null 2>&1 &
+  TRAY_QT_PLATFORM="wayland"
+  if [[ -n "${DISPLAY:-}" ]]; then
+    TRAY_QT_PLATFORM="xcb"
+  fi
+  QT_QPA_PLATFORM="$TRAY_QT_PLATFORM" python3 "$RUNTIME_DIR/tray/tray.py" --pid "$CHROME_PID" --icons-dir "$RUNTIME_DIR/assets" --state-file "$PROFILE_DIR/tray-icon-style" >/dev/null 2>&1 &
 fi
 
 # If launched with --start-hidden (e.g. Autostart), hide window to tray once it maps
