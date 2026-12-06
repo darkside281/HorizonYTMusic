@@ -14,10 +14,18 @@
     eqPreset: 'flat',
     eqGains: [0, 0, 0, 0, 0],
     volumeBoost: 100,
+    normalizeAudio: false,
     playbackSpeed: 1.0,
     visualizer: false,
     autoDismissStillListening: true,
     autoFlattenBrowserEq: true,
+    customTheme: {
+      bg: '#0F172A',
+      panel: '#090D1C',
+      text: '#F1F5F9',
+      progStart: '#2DD4BF',
+      progEnd: '#A855F7',
+    },
     trayIconStyle: 'color',
     displayBackend: 'x11',
     startupMode: 'maximized',
@@ -36,6 +44,8 @@
   let toastTimer = null;
   let easyEffectsState = null;
   let easyEffectsLoading = false;
+  let updateCheckState = null;
+  let updateCheckLoading = false;
 
   function el(tag, attrs = {}, children = []) {
     const node = document.createElement(tag);
@@ -88,10 +98,57 @@
     return tag;
   }
 
+  function buildCustomThemeCss(ct) {
+    const bg = ct?.bg || '#0F172A';
+    const panel = ct?.panel || '#090D1C';
+    const text = ct?.text || '#F1F5F9';
+    const p1 = ct?.progStart || '#2DD4BF';
+    const p2 = ct?.progEnd || '#A855F7';
+    const [r, g, b] = hexToRgb(p1);
+    return `
+      :root {
+        --ytmd-panel-bg: ${panel};
+        --ytmd-bar-fg: ${text};
+        --ytmd-accent: ${p1};
+        --ytmd-accent-soft: rgba(${r}, ${g}, ${b}, 0.22);
+        --ytmd-bar-border: rgba(${r}, ${g}, ${b}, 0.2);
+      }
+      body,
+      ytmusic-app,
+      ytmusic-browse-response,
+      ytmusic-player-page {
+        background: ${bg} !important;
+        color: ${text} !important;
+      }
+      #nav-bar-background,
+      ytmusic-nav-bar,
+      #guide-wrapper,
+      ytmusic-guide-renderer,
+      #mini-guide-background,
+      ytmusic-player-bar {
+        background: ${panel} !important;
+        border-color: rgba(${r}, ${g}, ${b}, 0.18) !important;
+      }
+      #progress-bar #primaryProgress.tp-yt-paper-progress {
+        background: linear-gradient(90deg, ${p1}, ${p2}) !important;
+      }
+      #progress-bar #sliderKnobInner.tp-yt-paper-slider {
+        background: ${p1} !important;
+        border-color: ${p2} !important;
+      }
+      ytmusic-responsive-list-item-renderer:hover {
+        background: rgba(${r}, ${g}, ${b}, 0.14) !important;
+        border-radius: 10px !important;
+      }
+    `;
+  }
+
   function applyAllSettings() {
     const themes = window.YTM_THEMES || {};
     const features = window.YTM_FEATURE_CSS || {};
+    const isBuilder = config.theme === 'custom-builder';
     const themeObj = themes[config.theme] || themes['horizon-aurora'];
+    const themeCss = isBuilder ? buildCustomThemeCss(config.customTheme) : themeObj ? themeObj.css : '';
     const baseCss = window.YTM_BASE_CSS || '';
 
     // Apply visual variables
@@ -112,7 +169,7 @@
       `;
     }
 
-    ensureStyleTag('ytmd-theme-style').textContent = `${baseCss}\n${themeObj ? themeObj.css : ''}\n${accentOverrideCss}`;
+    ensureStyleTag('ytmd-theme-style').textContent = `${baseCss}\n${themeCss}\n${accentOverrideCss}`;
 
     const featureChunks = [];
     if (config.hideUpgrade && features.hideUpgrade) featureChunks.push(features.hideUpgrade);
@@ -134,6 +191,7 @@
         eqPreset: config.eqPreset,
         eqGains: config.eqGains,
         volumeBoost: config.volumeBoost,
+        normalizeAudio: config.normalizeAudio,
         playbackSpeed: config.playbackSpeed,
         visualizer: config.visualizer,
         autoDismissStillListening: config.autoDismissStillListening,
@@ -363,14 +421,14 @@
         }
       }
 
-      // Sync live Now Playing state + track time to the KDE tray mini-player
+      // Sync live Now Playing state + track time to the KDE tray mini-player (and handle seek requests)
       const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
       const isPlaying = !!(video && !video.paused && !video.ended);
       const posSec = video && Number.isFinite(video.currentTime) ? Math.floor(video.currentTime) : 0;
       const durSec = video && Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
       const hiResArt = getHiResArtwork(info.artworkUrl);
       const trayKey = `${info.title}|${info.artist}|${hiResArt}|${isPlaying}|${posSec}|${durSec}`;
-      if (trayKey !== lastTraySyncKey) {
+      if (trayKey !== lastTraySyncKey || isPlaying) {
         lastTraySyncKey = trayKey;
         chrome.runtime
           .sendMessage({
@@ -384,6 +442,11 @@
               position: posSec,
               duration: durSec,
             },
+          })
+          .then((res) => {
+            if (res && typeof res.seekTo === 'number' && video && Number.isFinite(video.duration)) {
+              video.currentTime = Math.max(0, Math.min(video.duration, res.seekTo));
+            }
           })
           .catch(() => {});
       }
@@ -454,6 +517,58 @@
     }
     themeSection.appendChild(grid);
     container.appendChild(themeSection);
+
+    // Visual Theme Builder (no CSS required)
+    const ct = { ...DEFAULT_CONFIG.customTheme, ...(config.customTheme || {}) };
+    const builderSection = el('div', { className: 'ytmd-section' }, [
+      el('div', { className: 'ytmd-section-label' }, [
+        el('span', { textContent: 'Visual Theme Builder' }),
+        el('span', {
+          className: 'ytmd-slider-value',
+          textContent: config.theme === 'custom-builder' ? 'Active' : 'Custom',
+        }),
+      ]),
+    ]);
+
+    const colorFields = [
+      ['bg', 'Background Color'],
+      ['panel', 'Sidebar & Panels'],
+      ['text', 'Primary Text'],
+      ['progStart', 'Progress Bar Start'],
+      ['progEnd', 'Progress Bar End'],
+    ];
+
+    for (const [key, label] of colorFields) {
+      const picker = el('input', {
+        type: 'color',
+        className: 'ytmd-color-input',
+        onInput: (e) => {
+          const nextCt = { ...ct, [key]: e.target.value };
+          saveConfig({ theme: 'custom-builder', customTheme: nextCt });
+        },
+      });
+      picker.value = ct[key];
+      builderSection.appendChild(
+        el('div', { className: 'ytmd-color-row' }, [
+          el('span', { textContent: label }),
+          picker,
+        ])
+      );
+    }
+
+    builderSection.appendChild(
+      el('button', {
+        className: `ytmd-chip${config.theme === 'custom-builder' ? ' active' : ''}`,
+        textContent: config.theme === 'custom-builder' ? '✓ Custom Theme Active' : 'Use Custom Theme',
+        style: { alignSelf: 'flex-start' },
+        onClick: async () => {
+          await saveConfig({ theme: 'custom-builder', customTheme: ct });
+          showToast('Activated Custom Theme');
+          rerender();
+        },
+      })
+    );
+    container.appendChild(builderSection);
 
     // Custom CSS
     const cssSection = el('div', { className: 'ytmd-section' }, [
@@ -742,6 +857,14 @@
         el('div', { className: 'ytmd-slider-header' }, [el('span', { textContent: 'Volume Booster' }), boostVal]),
         boostSlider,
       ])
+    );
+
+    // Built-in Volume Normalization (Web Audio DynamicsCompressorNode)
+    container.appendChild(
+      makeToggle('Volume Normalization (Audio Compressor)', !!config.normalizeAudio, (checked) => {
+        saveConfig({ normalizeAudio: checked });
+        showToast(checked ? 'Volume Normalization: ON' : 'Volume Normalization: OFF');
+      })
     );
 
     // Playback Speed
@@ -1148,7 +1271,10 @@
       ])
     );
 
-    const activeThemeName = window.YTM_THEMES?.[config.theme]?.name || config.theme;
+    const activeThemeName =
+      config.theme === 'custom-builder'
+        ? 'Visual Theme Builder'
+        : window.YTM_THEMES?.[config.theme]?.name || config.theme;
     const layoutLabels = { default: 'Default', spotify: 'Spotify 3-Pane', zen: 'Zen / Minimal' };
     const envRows = [
       ['Active Theme', activeThemeName],
@@ -1174,6 +1300,66 @@
         ),
       ])
     );
+
+    // In-App GitHub Releases Update Checker
+    if (!updateCheckState && !updateCheckLoading) {
+      updateCheckLoading = true;
+      chrome.runtime.sendMessage({ type: 'checkUpdates' }).then((res) => {
+        updateCheckState = res || { ok: false, currentVersion: version };
+        updateCheckLoading = false;
+        rerender();
+      });
+    }
+
+    const updateStatusText = updateCheckLoading
+      ? 'Checking GitHub…'
+      : !updateCheckState
+      ? 'Not checked'
+      : !updateCheckState.ok
+      ? 'Check failed'
+      : updateCheckState.hasUpdate
+      ? `Update available: v${updateCheckState.latestVersion}`
+      : `Up to date (v${updateCheckState.currentVersion})`;
+
+    const updateSection = el('div', { className: 'ytmd-section' }, [
+      el('div', { className: 'ytmd-section-label' }, [
+        el('span', { textContent: 'App Updates (GitHub)' }),
+        el('span', { className: 'ytmd-slider-value', textContent: updateStatusText }),
+      ]),
+    ]);
+
+    const updateRow = el('div', { className: 'ytmd-chip-row' }, [
+      el('button', {
+        className: 'ytmd-chip',
+        textContent: '↻ Check for Updates',
+        onClick: async () => {
+          updateCheckLoading = true;
+          rerender();
+          updateCheckState = await chrome.runtime.sendMessage({ type: 'checkUpdates' });
+          updateCheckLoading = false;
+          rerender();
+        },
+      }),
+    ]);
+
+    if (updateCheckState?.ok && updateCheckState.hasUpdate) {
+      updateRow.appendChild(
+        el('button', {
+          className: 'ytmd-chip active',
+          textContent: `Download v${updateCheckState.latestVersion} ↗`,
+          onClick: () => window.open(updateCheckState.releaseUrl, '_blank', 'noopener'),
+        })
+      );
+    }
+
+    updateSection.appendChild(updateRow);
+    updateSection.appendChild(
+      el('div', {
+        className: 'ytmd-theme-card-desc',
+        textContent: 'Tip: Use Gear Lever to apply GitHub AppImage updates with one click.',
+      })
+    );
+    container.appendChild(updateSection);
 
     const resetBtn = el('button', {
       className: 'ytmd-chip',

@@ -179,7 +179,16 @@ def handle_message(msg: dict) -> dict:
                 "updated_at": time.time(),
             }
             write_profile_file("now-playing.json", json.dumps(payload))
-            return {"ok": True}
+            seek_to = None
+            seek_file = os.path.join(get_profile_dir(), "seek-request")
+            if os.path.exists(seek_file):
+                try:
+                    with open(seek_file, "r", encoding="utf-8") as f:
+                        seek_to = float(f.read().strip())
+                    os.remove(seek_file)
+                except Exception:
+                    seek_to = None
+            return {"ok": True, "seekTo": seek_to}
         except OSError as err:
             return {"ok": False, "error": str(err)}
 

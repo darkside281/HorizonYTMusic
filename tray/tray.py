@@ -363,6 +363,33 @@ def make_rounded_pixmap(src: QPixmap, size: int = 76, radius: int = 10) -> QPixm
     return out
 
 
+class ClickableProgressBar(QProgressBar):
+    def __init__(self, on_seek):
+        super().__init__()
+        self._on_seek = on_seek
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _emit_from_event(self, event) -> None:
+        w = max(1, self.width())
+        x = event.position().x()
+        ratio = max(0.0, min(1.0, x / w))
+        self._on_seek(ratio)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._emit_from_event(event)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            self._emit_from_event(event)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+
 class MiniPlayerPopup(QWidget):
     def __init__(self, target_pid: int | None, fallback_icon_path: str):
         super().__init__(
@@ -377,6 +404,7 @@ class MiniPlayerPopup(QWidget):
         self.art_cache: dict[str, QPixmap] = {}
         self.pinned = False
         self._drag_offset = None
+        self._current_duration = 0.0
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
@@ -455,12 +483,12 @@ class MiniPlayerPopup(QWidget):
             QProgressBar#trackBar {
                 background-color: rgba(255, 255, 255, 24);
                 border: none;
-                border-radius: 2px;
-                min-height: 4px;
-                max-height: 4px;
+                border-radius: 3px;
+                min-height: 6px;
+                max-height: 6px;
             }
             QProgressBar#trackBar::chunk {
-                border-radius: 2px;
+                border-radius: 3px;
                 background: qlineargradient(
                     x1:0, y1:0, x2:1, y2:0,
                     stop:0 #2DD4BF, stop:0.5 #38BDF8, stop:1 #A855F7
@@ -570,8 +598,9 @@ class MiniPlayerPopup(QWidget):
         self.elapsed_label.setObjectName("timeLabel")
         self.elapsed_label.setFixedWidth(36)
 
-        self.progress_bar = QProgressBar()
+        self.progress_bar = ClickableProgressBar(self._seek_to_ratio)
         self.progress_bar.setObjectName("trackBar")
+        self.progress_bar.setToolTip("Click to seek")
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setRange(0, 1000)
         self.progress_bar.setValue(0)
@@ -638,6 +667,31 @@ class MiniPlayerPopup(QWidget):
         if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow() and not self.pinned:
             self.hide()
         super().changeEvent(event)
+
+    def _seek_to_ratio(self, ratio: float) -> None:
+        if self._current_duration <= 0:
+            return
+        target_sec = max(0.0, min(self._current_duration, ratio * self._current_duration))
+        self.elapsed_label.setText(format_time(target_sec))
+        self.progress_bar.setValue(int(ratio * 1000))
+        # Write seek request for content.js (reliable on all distros)
+        try:
+            seek_file = os.path.join(os.path.dirname(get_now_playing_file()), "seek-request")
+            os.makedirs(os.path.dirname(seek_file), exist_ok=True)
+            with open(seek_file, "w", encoding="utf-8") as f:
+                f.write(f"{target_sec:.2f}")
+        except OSError:
+            pass
+        # Also attempt immediate seek via playerctl if available
+        if shutil.which("playerctl"):
+            try:
+                subprocess.Popen(
+                    ["playerctl", "-p", "chromium", "position", f"{target_sec:.2f}"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                pass
 
     def _control(self, method: str) -> None:
         send_mpris(method, self.target_pid)
@@ -715,6 +769,7 @@ class MiniPlayerPopup(QWidget):
         self.play_btn.setIcon(self.icon_pause if state["playing"] else self.icon_play)
         dur = state.get("duration", 0.0)
         pos = state.get("position", 0.0)
+        self._current_duration = dur
         self.elapsed_label.setText(format_time(pos))
         self.duration_label.setText(format_time(dur))
         self.progress_bar.setValue(int((pos / dur) * 1000) if dur > 0 else 0)

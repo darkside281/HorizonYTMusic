@@ -34,9 +34,47 @@ function queryEasyEffects(payload) {
   });
 }
 
+function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === 'fetchImageDataUrl') {
     fetchAsDataUrl(message.url).then((dataUrl) => sendResponse({ dataUrl }));
+    return true;
+  }
+
+  if (message?.type === 'checkUpdates') {
+    (async () => {
+      try {
+        const currentVersion = chrome.runtime.getManifest().version || '2.3.0';
+        const res = await fetch('https://api.github.com/repos/darkside281/HorizonYTMusic/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json' },
+        });
+        if (!res.ok) {
+          sendResponse({ ok: false, currentVersion, error: `HTTP ${res.status}` });
+          return;
+        }
+        const data = await res.json();
+        const latestVersion = String(data.tag_name || '').replace(/^v/i, '');
+        const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+        sendResponse({
+          ok: true,
+          currentVersion,
+          latestVersion: latestVersion || currentVersion,
+          hasUpdate,
+          releaseUrl: data.html_url || 'https://github.com/darkside281/HorizonYTMusic/releases/latest',
+        });
+      } catch (err) {
+        sendResponse({ ok: false, currentVersion: chrome.runtime.getManifest().version || '2.3.0', error: String(err) });
+      }
+    })();
     return true;
   }
 

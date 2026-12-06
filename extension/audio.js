@@ -15,6 +15,7 @@
   let audioCtx = null;
   let hookedVideo = null;
   let filters = [];
+  let compressorNode = null;
   let gainNode = null;
   let analyser = null;
 
@@ -22,6 +23,7 @@
     eqPreset: 'flat',
     eqGains: [0, 0, 0, 0, 0],
     volumeBoost: 100,
+    normalizeAudio: false,
     playbackSpeed: 1.0,
     visualizer: false,
     autoDismissStillListening: true,
@@ -69,8 +71,11 @@
         return filter;
       });
 
+      compressorNode = audioCtx.createDynamicsCompressor();
+      applyCompressorParams();
+
       gainNode = audioCtx.createGain();
-      gainNode.gain.value = (currentAudioConfig.volumeBoost || 100) / 100;
+      applyGainParams();
 
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 128;
@@ -82,7 +87,8 @@
         node.connect(f);
         node = f;
       }
-      node.connect(gainNode);
+      node.connect(compressorNode);
+      compressorNode.connect(gainNode);
       gainNode.connect(analyser);
       analyser.connect(audioCtx.destination);
 
@@ -101,10 +107,34 @@
     }
   }
 
+  function applyCompressorParams() {
+    if (!compressorNode) return;
+    if (currentAudioConfig.normalizeAudio) {
+      compressorNode.threshold.value = -22;
+      compressorNode.knee.value = 24;
+      compressorNode.ratio.value = 4.5;
+      compressorNode.attack.value = 0.008;
+      compressorNode.release.value = 0.25;
+    } else {
+      compressorNode.threshold.value = 0;
+      compressorNode.knee.value = 0;
+      compressorNode.ratio.value = 1;
+      compressorNode.attack.value = 0.003;
+      compressorNode.release.value = 0.25;
+    }
+  }
+
+  function applyGainParams() {
+    if (!gainNode) return;
+    const boost = Math.max(50, Math.min(200, Number(currentAudioConfig.volumeBoost) || 100));
+    const makeup = currentAudioConfig.normalizeAudio ? 1.18 : 1.0;
+    gainNode.gain.value = (boost / 100) * makeup;
+  }
+
   function needsAudioGraph(cfg) {
     const hasEq = Array.isArray(cfg.eqGains) && cfg.eqGains.some((g) => Math.abs(g) > 0.05);
     const hasBoost = (cfg.volumeBoost || 100) !== 100;
-    return hasEq || hasBoost || !!cfg.visualizer;
+    return hasEq || hasBoost || !!cfg.normalizeAudio || !!cfg.visualizer;
   }
 
   function applyPlaybackSpeed() {
@@ -131,10 +161,8 @@
       });
     }
 
-    if (gainNode) {
-      const boost = Math.max(50, Math.min(200, Number(currentAudioConfig.volumeBoost) || 100));
-      gainNode.gain.value = boost / 100;
-    }
+    applyCompressorParams();
+    applyGainParams();
 
     if (currentAudioConfig.visualizer) {
       mountVisualizerCanvas();
