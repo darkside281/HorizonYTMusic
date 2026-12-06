@@ -41,6 +41,8 @@
   let lastArtworkUrl = '';
   let lastNotifiedTrackKey = '';
   let lastTraySyncKey = '';
+  let lastSyncedTrackId = '';
+  let hookedTrayVideo = null;
   let toastTimer = null;
   let easyEffectsState = null;
   let easyEffectsLoading = false;
@@ -402,9 +404,73 @@
     if (open) updateAmbientOverlay();
   }
 
+  function syncTrayNow(forceResetPos = false) {
+    const info = getNowPlayingInfo();
+    const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+    const isPlaying = !!(video && !video.paused && !video.ended);
+    const trackId = `${info.title}::${info.artist}`;
+    const trackJustChanged = !!(info.title && lastSyncedTrackId && trackId !== lastSyncedTrackId);
+    if (info.title) lastSyncedTrackId = trackId;
+
+    let posSec = video && Number.isFinite(video.currentTime) ? Math.floor(video.currentTime) : 0;
+    let durSec = video && Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
+
+    // Cross-check YouTube Music's own progress bar when available
+    const ytmBar = document.querySelector('ytmusic-player-bar #progress-bar');
+    if (ytmBar) {
+      const barVal = Number(ytmBar.getAttribute('value') || ytmBar.getAttribute('aria-valuenow'));
+      const barMax = Number(ytmBar.getAttribute('max') || ytmBar.getAttribute('aria-valuemax'));
+      if (Number.isFinite(barMax) && barMax > 0) durSec = Math.floor(barMax);
+      if (Number.isFinite(barVal) && barVal >= 0) posSec = Math.floor(barVal);
+    }
+
+    if (forceResetPos || (video && video.readyState < 1) || (trackJustChanged && posSec > 10 && durSec > 0 && posSec > durSec - 15)) {
+      posSec = 0;
+    }
+
+    const hiResArt = getHiResArtwork(info.artworkUrl);
+    const trayKey = `${info.title}|${info.artist}|${hiResArt}|${isPlaying}|${posSec}|${durSec}`;
+    if (trayKey !== lastTraySyncKey || isPlaying || forceResetPos) {
+      lastTraySyncKey = trayKey;
+      chrome.runtime
+        .sendMessage({
+          type: 'easyEffects',
+          payload: {
+            action: 'updateNowPlaying',
+            title: info.title,
+            artist: info.artist,
+            artworkUrl: hiResArt,
+            playing: isPlaying,
+            position: posSec,
+            duration: durSec,
+          },
+        })
+        .then((res) => {
+          if (res && typeof res.seekTo === 'number' && video && Number.isFinite(video.duration)) {
+            video.currentTime = Math.max(0, Math.min(video.duration, res.seekTo));
+            setTimeout(() => syncTrayNow(false), 120);
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  function attachVideoTrayListeners() {
+    const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+    if (!video || video === hookedTrayVideo) return;
+    hookedTrayVideo = video;
+    video.addEventListener('loadedmetadata', () => syncTrayNow(true));
+    video.addEventListener('durationchange', () => syncTrayNow(false));
+    video.addEventListener('emptied', () => syncTrayNow(true));
+    video.addEventListener('seeked', () => syncTrayNow(false));
+    video.addEventListener('play', () => syncTrayNow(false));
+    video.addEventListener('pause', () => syncTrayNow(false));
+  }
+
   function startTrackWatcher() {
     setInterval(async () => {
       const info = getNowPlayingInfo();
+      attachVideoTrayListeners();
       updateNowPlayingPanel();
       updateAmbientOverlay();
 
@@ -421,35 +487,8 @@
         }
       }
 
-      // Sync live Now Playing state + track time to the KDE tray mini-player (and handle seek requests)
-      const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
-      const isPlaying = !!(video && !video.paused && !video.ended);
-      const posSec = video && Number.isFinite(video.currentTime) ? Math.floor(video.currentTime) : 0;
-      const durSec = video && Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
-      const hiResArt = getHiResArtwork(info.artworkUrl);
-      const trayKey = `${info.title}|${info.artist}|${hiResArt}|${isPlaying}|${posSec}|${durSec}`;
-      if (trayKey !== lastTraySyncKey || isPlaying) {
-        lastTraySyncKey = trayKey;
-        chrome.runtime
-          .sendMessage({
-            type: 'easyEffects',
-            payload: {
-              action: 'updateNowPlaying',
-              title: info.title,
-              artist: info.artist,
-              artworkUrl: hiResArt,
-              playing: isPlaying,
-              position: posSec,
-              duration: durSec,
-            },
-          })
-          .then((res) => {
-            if (res && typeof res.seekTo === 'number' && video && Number.isFinite(video.duration)) {
-              video.currentTime = Math.max(0, Math.min(video.duration, res.seekTo));
-            }
-          })
-          .catch(() => {});
-      }
+      // Sync live Now Playing state + track time to the KDE tray mini-player
+      syncTrayNow(false);
 
       // Track-change desktop notifications
       if (info.title) {

@@ -170,7 +170,8 @@ def get_mpris_state(target_pid: int | None) -> dict:
                 pos = float(data.get("position") or 0.0)
                 updated_at = float(data.get("updated_at") or 0.0)
                 if state["playing"] and updated_at > 0:
-                    pos = pos + max(0.0, time.time() - updated_at)
+                    delta = max(0.0, min(3.0, time.time() - updated_at))
+                    pos = pos + delta
                 if dur > 0:
                     pos = min(pos, dur)
                 state["position"] = pos
