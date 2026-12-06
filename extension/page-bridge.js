@@ -67,18 +67,64 @@
     root.dataset.ytmdArtist = artist;
     root.dataset.ytmdArtwork = artwork;
 
-    // Read true per-song time from YouTube's #movie_player (handles gapless MSE playback accurately)
+    // Helper: walk light DOM + shadowRoots to find YouTube Music's displayed "1:20 / 3:34" text
+    function findDisplayedTime(rootEl) {
+      if (!rootEl) return null;
+      const stack = [rootEl];
+      const re = /(\d+:\d{2}(?::\d{2})?)\s*\/\s*(\d+:\d{2}(?::\d{2})?)/;
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node) continue;
+        if (node.shadowRoot) stack.push(node.shadowRoot);
+        if (node.nodeType === 3) {
+          const m = (node.nodeValue || '').match(re);
+          if (m) return [m[1], m[2]];
+        } else if (node.childNodes && node.childNodes.length) {
+          for (let i = 0; i < node.childNodes.length; i++) stack.push(node.childNodes[i]);
+        }
+      }
+      return null;
+    }
+
+    function parseClock(str) {
+      const p = String(str || '').trim().split(':').map((n) => parseInt(n, 10));
+      if (p.some((n) => !Number.isFinite(n))) return -1;
+      if (p.length === 2) return p[0] * 60 + p[1];
+      if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];
+      return -1;
+    }
+
+    // Read true per-song time: displayed time-info (shadow-DOM aware) + canonical videoDetails.lengthSeconds
     let pos = -1;
     let dur = -1;
     let playing = false;
+
+    const displayed = findDisplayedTime(document.querySelector('ytmusic-player-bar'));
+    if (displayed) {
+      const c = parseClock(displayed[0]);
+      const d = parseClock(displayed[1]);
+      if (c >= 0 && d > 0) {
+        pos = c;
+        dur = d;
+      }
+    }
+
     const player = document.querySelector('#movie_player');
-    if (player && typeof player.getCurrentTime === 'function' && typeof player.getDuration === 'function') {
-      const p = Number(player.getCurrentTime());
-      const d = Number(player.getDuration());
-      if (Number.isFinite(p) && p >= 0) pos = p;
-      if (Number.isFinite(d) && d > 0) dur = d;
+    if (player) {
       if (typeof player.getPlayerState === 'function') {
         playing = player.getPlayerState() === 1;
+      }
+      if (pos < 0 && typeof player.getCurrentTime === 'function') {
+        const p = Number(player.getCurrentTime());
+        if (Number.isFinite(p) && p >= 0) pos = p;
+      }
+      if (dur <= 0 && typeof player.getPlayerResponse === 'function') {
+        const lenSec = Number(player.getPlayerResponse()?.videoDetails?.lengthSeconds);
+        if (Number.isFinite(lenSec) && lenSec > 0) dur = lenSec;
+      }
+      if (dur <= 0 && typeof player.getDuration === 'function') {
+        const d = Number(player.getDuration());
+        if (Number.isFinite(d) && d > 0) dur = d;
       }
     }
     root.dataset.ytmdPos = pos >= 0 ? String(pos) : '';
