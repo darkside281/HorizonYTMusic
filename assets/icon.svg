@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="256" height="256">
+  <defs>
+    <clipPath id="rounded">
+      <rect x="0" y="0" width="108" height="108" rx="24" ry="24" />
+    </clipPath>
+    <linearGradient id="sky" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1B4B" />
+      <stop offset="52%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#042F2E" />
+    </linearGradient>
+    <radialGradient id="glow" cx="54" cy="52" r="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32" />
+      <stop offset="55%" stop-color="#2DD4BF" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="aurora" x1="16" y1="78" x2="92" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF" />
+      <stop offset="50%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#A855F7" />
+    </linearGradient>
+    <linearGradient id="ringFill" x1="24" y1="84" x2="84" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.18" />
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#A855F7" stop-opacity="0.22" />
+    </linearGradient>
+    <linearGradient id="rim" x1="22" y1="90" x2="86" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0" />
+      <stop offset="50%" stop-color="#5EEAD4" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#A855F7" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#rounded)">
+    <!-- Matching deep aurora sky -->
+    <rect x="0" y="0" width="108" height="108" rx="24" ry="24" fill="url(#sky)" />
+    <ellipse cx="54" cy="52" rx="46" ry="38" fill="url(#glow)" />
+
+    <!-- Subtle flowing aurora soundwave ribbons echoing logo.svg -->
+    <path d="M8,74 Q32,46 54,60 T100,42" fill="none" stroke="url(#aurora)" stroke-width="2.6" stroke-opacity="0.34" stroke-linecap="round" />
+    <path d="M6,62 Q30,30 54,48 T102,32" fill="none" stroke="url(#aurora)" stroke-width="4.2" stroke-opacity="0.52" stroke-linecap="round" />
+
+    <!-- Center glass disc + aurora ring -->
+    <circle cx="54" cy="54" r="30" fill="#090D1C" fill-opacity="0.72" />
+    <circle cx="54" cy="54" r="30" fill="url(#ringFill)" stroke="url(#aurora)" stroke-width="4.2" />
+    <circle cx="54" cy="54" r="24.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1" />
+
+    <!-- Crisp play triangle -->
+    <path d="M46.5,41.2 L68.5,54 L46.5,66.8 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.2" stroke-linejoin="round" />
+
+    <!-- Signature subtle bottom rim highlight -->
+    <path d="M22,92 L86,92" fill="none" stroke="url(#rim)" stroke-width="1.6" stroke-opacity="0.55" stroke-linecap="round" />
+  </g>
+
+  <!-- Crisp rounded glass border -->
+  <rect x="0.75" y="0.75" width="106.5" height="106.5" rx="23.25" ry="23.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5" />
+</svg>

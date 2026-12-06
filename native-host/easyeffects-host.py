@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+
+def get_profile_dir() -> str:
+    return os.path.join(
+        os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+        "ytmusic-linux-profile",
+    )
+
+
+def find_easyeffects_cmd() -> list[str] | None:
+    for candidate in ("/usr/bin/easyeffects", "/usr/local/bin/easyeffects"):
+        if os.path.exists(candidate) and os.access(candidate, os.X_OK):
+            return [candidate]
+    found = shutil.which("easyeffects")
+    if found:
+        return [found]
+
+    # Fallback: Flatpak EasyEffects
+    flatpak = shutil.which("flatpak")
+    if flatpak:
+        try:
+            res = subprocess.run(
+                [flatpak, "info", "com.github.wwmm.easyeffects"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1.5,
+            )
+            if res.returncode == 0:
+                return [flatpak, "run", "com.github.wwmm.easyeffects"]
+        except Exception:
+            pass
+    return None
+
+
+def list_output_presets() -> list[str]:
+    home = os.path.expanduser("~")
+    dirs = [
+        os.path.join(home, ".local", "share", "easyeffects", "output"),
+        os.path.join(home, ".config", "easyeffects", "output"),
+        os.path.join(home, ".var", "app", "com.github.wwmm.easyeffects", "data", "easyeffects", "output"),
+        os.path.join(home, ".var", "app", "com.github.wwmm.easyeffects", "config", "easyeffects", "output"),
+    ]
+    names: set[str] = set()
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        try:
+            for fname in os.listdir(d):
+                if fname.endswith(".json"):
+                    names.add(fname[:-5])
+        except OSError:
+            pass
+    return sorted(names, key=str.lower)
+
+
+def is_easyeffects_running() -> bool:
+    try:
+        res = subprocess.run(
+            ["pgrep", "-x", "easyeffects"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.0,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def run_easyeffects(base_cmd: list[str], args: list[str]) -> str:
+    try:
+        res = subprocess.run(
+            base_cmd + args,
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+        )
+        return f"{res.stdout or ''}\n{res.stderr or ''}".strip()
+    except Exception:
+        return ""
+
+
+def get_status() -> dict:
+    cmd = find_easyeffects_cmd()
+    if not cmd:
+        return {"installed": False, "running": False, "presets": [], "activePreset": "", "bypassed": False}
+
+    presets = list_output_presets()
+    running = is_easyeffects_running()
+    bypassed = False
+    active_preset = ""
+
+    if running:
+        bypass_out = run_easyeffects(cmd, ["--bypass", "3"])
+        bypassed = bool(
+            re.search(r"^1$", bypass_out, re.MULTILINE)
+            or re.search(r"global_bypass:1", bypass_out, re.IGNORECASE)
+            or re.search(r"\b(enabled|true)\b", bypass_out, re.IGNORECASE)
+        )
+
+        last_out = run_easyeffects(cmd, ["--last-loaded-presets"])
+        for line in last_out.splitlines():
+            m = re.search(r"output[^:]*:\s*(.+)$", line, re.IGNORECASE)
+            if m and m.group(1).strip():
+                active_preset = m.group(1).strip()
+                break
+        if not active_preset and last_out:
+            for p in presets:
+                if p in last_out:
+                    active_preset = p
+                    break
+
+    return {
+        "installed": True,
+        "running": running,
+        "presets": presets,
+        "activePreset": active_preset,
+        "bypassed": bypassed,
+    }
+
+
+def write_profile_file(filename: str, content: str) -> None:
+    profile_dir = get_profile_dir()
+    os.makedirs(profile_dir, exist_ok=True)
+    with open(os.path.join(profile_dir, filename), "w", encoding="utf-8") as f:
+        f.write(content)
+
+
+def handle_message(msg: dict) -> dict:
+    if not isinstance(msg, dict) or not isinstance(msg.get("action"), str):
+        return {"error": "Invalid message"}
+
+    action = msg["action"]
+
+    if action == "status":
+        return get_status()
+
+    if action == "setTrayIcon":
+        style = msg.get("style") if msg.get("style") in ("color", "white", "black") else "color"
+        try:
+            write_profile_file("tray-icon-style", style)
+            return {"ok": True, "style": style}
+        except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "setBackend":
+        backend = "wayland" if msg.get("backend") == "wayland" else "x11"
+        try:
+            write_profile_file("display-backend", backend)
+            return {"ok": True, "backend": backend}
+        except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "setStartupMode":
+        mode = msg.get("mode") if msg.get("mode") in ("normal", "maximized", "fullscreen") else "maximized"
+        try:
+            write_profile_file("startup-mode", mode)
+            return {"ok": True, "mode": mode}
+        except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "updateNowPlaying":
+        try:
+            payload = {
+                "title": msg.get("title") if isinstance(msg.get("title"), str) else "",
+                "artist": msg.get("artist") if isinstance(msg.get("artist"), str) else "",
+                "art_url": msg.get("artworkUrl") if isinstance(msg.get("artworkUrl"), str) else "",
+                "playing": bool(msg.get("playing")),
+                "position": float(msg.get("position") or 0),
+                "duration": float(msg.get("duration") or 0),
+                "updated_at": time.time(),
+            }
+            write_profile_file("now-playing.json", json.dumps(payload))
+            return {"ok": True}
+        except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "openMiniPlayer":
+        try:
+            write_profile_file("popout-trigger", "1")
+            return {"ok": True}
+        except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "setAutostart":
+        enabled = bool(msg.get("enabled"))
+        start_hidden = bool(msg.get("startHidden"))
+        autostart_dir = os.path.join(
+            os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+            "autostart",
+        )
+        autostart_file = os.path.join(autostart_dir, "horizon-yt-music.desktop")
+        try:
+            if not enabled:
+                if os.path.exists(autostart_file):
+                    os.remove(autostart_file)
+                return {"ok": True, "enabled": False, "startHidden": start_hidden}
+
+            # Detect current Exec and Icon from installed desktop entry
+            desktop_file = os.path.join(
+                os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")),
+                "applications",
+                "ytmusic-linux.desktop",
+            )
+            exec_cmd = '"/home/david/Documents/Project Work/YT Music/Horizon-YT-Music-x86_64.AppImage"'
+            icon_path = os.path.join(
+                os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")),
+                "icons",
+                "hicolor",
+                "256x256",
+                "apps",
+                "ytmusic-linux.png",
+            )
+            if os.path.exists(desktop_file):
+                with open(desktop_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        if line.startswith("Exec="):
+                            exec_cmd = line.split("Exec=", 1)[1].strip()
+                        elif line.startswith("Icon="):
+                            icon_path = line.split("Icon=", 1)[1].strip()
+
+            if start_hidden and "--start-hidden" not in exec_cmd:
+                exec_cmd = f"{exec_cmd} --start-hidden"
+
+            os.makedirs(autostart_dir, exist_ok=True)
+            entry = (
+                "[Desktop Entry]\n"
+                "Name=Horizon YT Music\n"
+                "Comment=Horizon YT Music — standalone YouTube Music for Linux\n"
+                f"Exec={exec_cmd}\n"
+                f"Icon={icon_path}\n"
+                "Terminal=false\n"
+                "Type=Application\n"
+                "X-GNOME-Autostart-enabled=true\n"
+            )
+            with open(autostart_file, "w", encoding="utf-8") as f:
+                f.write(entry)
+            return {"ok": True, "enabled": True, "startHidden": start_hidden}
+        except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    if action in ("minimizeWindow", "showWindow"):
+        kdotool = shutil.which("kdotool")
+        xdotool = shutil.which("xdotool")
+        ok = False
+        if kdotool:
+            try:
+                search = subprocess.run(
+                    [kdotool, "search", "--name", "YouTube Music"],
+                    capture_output=True,
+                    text=True,
+                    timeout=1.5,
+                )
+                win_ids = [line.strip() for line in (search.stdout or "").splitlines() if line.strip()]
+                for wid in win_ids:
+                    if action == "minimizeWindow":
+                        subprocess.run(
+                            [kdotool, "windowstate", "--add", "SKIP_TASKBAR", "--add", "SKIP_PAGER", "--add", "MINIMIZED", wid],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=1.5,
+                        )
+                    else:
+                        subprocess.run(
+                            [kdotool, "windowstate", "--remove", "SKIP_TASKBAR", "--remove", "SKIP_PAGER", "--remove", "MINIMIZED", wid],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=1.5,
+                        )
+                        subprocess.run(
+                            [kdotool, "windowactivate", wid],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=1.5,
+                        )
+                    ok = True
+            except Exception:
+                pass
+        elif xdotool:
+            x_action = "windowminimize" if action == "minimizeWindow" else "windowactivate"
+            try:
+                res = subprocess.run([xdotool, "search", "--name", "YouTube Music", x_action], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5)
+                ok = res.returncode == 0
+            except Exception:
+                pass
+        return {"ok": ok}
+
+    cmd = find_easyeffects_cmd()
+    if not cmd:
+        return {"error": "EasyEffects not installed", **get_status()}
+
+    if action == "startService":
+        if not is_easyeffects_running():
+            subprocess.Popen(
+                cmd + ["--service-mode"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        return {"ok": True, **get_status()}
+
+    if action == "loadPreset":
+        presets = list_output_presets()
+        preset = msg.get("preset")
+        if not isinstance(preset, str) or preset not in presets:
+            return {"error": "Unknown preset", **get_status()}
+        if not is_easyeffects_running():
+            subprocess.Popen(
+                cmd + ["--service-mode"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        run_easyeffects(cmd, ["--load-preset", preset])
+        return {"ok": True, **get_status(), "activePreset": preset}
+
+    if action == "toggleBypass":
+        want_bypass = msg.get("targetBypass") if isinstance(msg.get("targetBypass"), bool) else (not get_status()["bypassed"])
+        run_easyeffects(cmd, ["--bypass", "1" if want_bypass else "2"])
+        return {"ok": True, **get_status(), "bypassed": want_bypass}
+
+    return {"error": "Unknown action"}
+
+
+def read_native_message():
+    raw_len = sys.stdin.buffer.read(4)
+    if not raw_len or len(raw_len) < 4:
+        return None
+    msg_len = struct.unpack("<I", raw_len)[0]
+    data = sys.stdin.buffer.read(msg_len)
+    if len(data) < msg_len:
+        return None
+    return json.loads(data.decode("utf-8"))
+
+
+def send_native_message(obj: dict) -> None:
+    encoded = json.dumps(obj).encode("utf-8")
+    sys.stdout.buffer.write(struct.pack("<I", len(encoded)))
+    sys.stdout.buffer.write(encoded)
+    sys.stdout.buffer.flush()
+
+
+def main() -> None:
+    while True:
+        try:
+            msg = read_native_message()
+            if msg is None:
+                break
+            send_native_message(handle_message(msg))
+        except Exception as err:
+            send_native_message({"error": str(err)})
+
+
+if __name__ == "__main__":
+    main()
