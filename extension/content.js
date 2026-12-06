@@ -1302,10 +1302,41 @@
     );
 
     // In-App GitHub Releases Update Checker
+    const compareVer = (a, b) => {
+      const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+      const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+      for (let i = 0; i < 3; i++) {
+        if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+        if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+      }
+      return 0;
+    };
+
+    const runUpdateCheck = async () => {
+      try {
+        const res = await chrome.runtime.sendMessage({
+          type: 'easyEffects',
+          payload: { action: 'checkUpdates' },
+        });
+        if (res?.ok && res.latestVersion) {
+          return {
+            ok: true,
+            currentVersion: version,
+            latestVersion: res.latestVersion,
+            hasUpdate: compareVer(res.latestVersion, version) > 0,
+            releaseUrl: res.releaseUrl || 'https://github.com/darkside281/HorizonYTMusic/releases/latest',
+          };
+        }
+        return { ok: false, currentVersion: version, error: res?.error || 'Unavailable' };
+      } catch (err) {
+        return { ok: false, currentVersion: version, error: String(err) };
+      }
+    };
+
     if (!updateCheckState && !updateCheckLoading) {
       updateCheckLoading = true;
-      chrome.runtime.sendMessage({ type: 'checkUpdates' }).then((res) => {
-        updateCheckState = res || { ok: false, currentVersion: version };
+      runUpdateCheck().then((res) => {
+        updateCheckState = res;
         updateCheckLoading = false;
         rerender();
       });
@@ -1316,7 +1347,7 @@
       : !updateCheckState
       ? 'Not checked'
       : !updateCheckState.ok
-      ? 'Check failed'
+      ? `Error: ${updateCheckState.error || 'Check failed'}`
       : updateCheckState.hasUpdate
       ? `Update available: v${updateCheckState.latestVersion}`
       : `Up to date (v${updateCheckState.currentVersion})`;
@@ -1335,7 +1366,7 @@
         onClick: async () => {
           updateCheckLoading = true;
           rerender();
-          updateCheckState = await chrome.runtime.sendMessage({ type: 'checkUpdates' });
+          updateCheckState = await runUpdateCheck();
           updateCheckLoading = false;
           rerender();
         },
