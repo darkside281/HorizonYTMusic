@@ -773,7 +773,11 @@ class MiniPlayerPopup(QWidget):
         self._current_duration = dur
         self.elapsed_label.setText(format_time(pos))
         self.duration_label.setText(format_time(dur))
-        self.progress_bar.setValue(int((pos / dur) * 1000) if dur > 0 else 0)
+        if dur > 0:
+            pct = 1000 if (dur - pos) <= 0.6 else min(1000, max(0, int(round((pos / dur) * 1000))))
+            self.progress_bar.setValue(pct)
+        else:
+            self.progress_bar.setValue(0)
         pix = self._load_artwork(state["art_url"])
         if not pix.isNull():
             self.art_label.setPixmap(pix)
@@ -915,23 +919,26 @@ def main() -> int:
     )
 
     timer = QTimer()
-    timer.setInterval(700)
+    timer.setInterval(250)
+    tick_count = {"n": 0}
 
     def tick():
-        if args.pid and not pid_alive(args.pid):
-            popup.hide()
-            tray.hide()
-            app.quit()
-            return
+        tick_count["n"] += 1
+        if tick_count["n"] % 4 == 0:
+            if args.pid and not pid_alive(args.pid):
+                popup.hide()
+                tray.hide()
+                app.quit()
+                return
+            new_style = read_style(state_file)
+            if new_style != current_style["value"]:
+                apply_style(new_style, persist=False)
         if os.path.exists(popout_trigger_file):
             try:
                 os.remove(popout_trigger_file)
             except OSError:
                 pass
             popup.open_pinned(tray)
-        new_style = read_style(state_file)
-        if new_style != current_style["value"]:
-            apply_style(new_style, persist=False)
         if popup.isVisible():
             popup.refresh()
 

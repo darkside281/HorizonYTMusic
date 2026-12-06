@@ -531,7 +531,7 @@
           }
         }
       }
-    }, 1500);
+    }, 500);
   }
 
   function makeToggle(labelText, checked, onChange) {
