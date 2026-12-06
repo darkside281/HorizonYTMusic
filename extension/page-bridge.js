@@ -66,8 +66,42 @@
     root.dataset.ytmdTitle = title;
     root.dataset.ytmdArtist = artist;
     root.dataset.ytmdArtwork = artwork;
+
+    // Read true per-song time from YouTube's #movie_player (handles gapless MSE playback accurately)
+    let pos = -1;
+    let dur = -1;
+    let playing = false;
+    const player = document.querySelector('#movie_player');
+    if (player && typeof player.getCurrentTime === 'function' && typeof player.getDuration === 'function') {
+      const p = Number(player.getCurrentTime());
+      const d = Number(player.getDuration());
+      if (Number.isFinite(p) && p >= 0) pos = p;
+      if (Number.isFinite(d) && d > 0) dur = d;
+      if (typeof player.getPlayerState === 'function') {
+        playing = player.getPlayerState() === 1;
+      }
+    }
+    root.dataset.ytmdPos = pos >= 0 ? String(pos) : '';
+    root.dataset.ytmdDur = dur > 0 ? String(dur) : '';
+    root.dataset.ytmdPlaying = playing ? '1' : '0';
   }
 
-  setInterval(syncMetadata, 800);
+  // Listen for seek requests from content.js and route through #movie_player.seekTo
+  window.addEventListener('ytmd-seek', (e) => {
+    const sec = Number(e?.detail);
+    if (!Number.isFinite(sec) || sec < 0) return;
+    const player = document.querySelector('#movie_player');
+    if (player && typeof player.seekTo === 'function') {
+      player.seekTo(sec, true);
+      setTimeout(syncMetadata, 100);
+    } else {
+      const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+      if (video && Number.isFinite(video.duration)) {
+        video.currentTime = Math.max(0, Math.min(video.duration, sec));
+      }
+    }
+  });
+
+  setInterval(syncMetadata, 500);
   syncMetadata();
 })();

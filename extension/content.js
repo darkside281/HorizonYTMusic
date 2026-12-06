@@ -376,8 +376,7 @@
     const playing = !!(video && !video.paused && !video.ended);
     if (playBtn) playBtn.textContent = playing ? '⏸' : '▶';
 
-    const cur = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
-    const total = video && Number.isFinite(video.duration) ? video.duration : 0;
+    const { posSec: cur, durSec: total } = getLivePlaybackTime(video);
     if (elap) elap.textContent = formatClock(cur);
     if (dur) dur.textContent = formatClock(total);
     if (fill) fill.style.width = total > 0 ? `${Math.min(100, (cur / total) * 100).toFixed(1)}%` : '0%';
@@ -416,7 +415,14 @@
   }
 
   function getLivePlaybackTime(video) {
-    // 1. Prefer YouTube Music's own visible ".time-info" ("0:03 / 7:39") — always exact on track change
+    // 1. Prefer #movie_player.getCurrentTime()/getDuration() mirrored from MAIN world (accurate across gapless MSE tracks)
+    const ds = document.documentElement.dataset || {};
+    const mpPos = Number(ds.ytmdPos);
+    const mpDur = Number(ds.ytmdDur);
+    if (ds.ytmdPos !== '' && ds.ytmdDur !== '' && Number.isFinite(mpPos) && Number.isFinite(mpDur) && mpDur > 0) {
+      return { posSec: Math.max(0, mpPos), durSec: mpDur };
+    }
+    // 2. Fallback: visible ".time-info" ("0:03 / 7:39")
     const timeEl = document.querySelector('ytmusic-player-bar .time-info, ytmusic-player-bar span.time-info');
     if (timeEl && timeEl.textContent && timeEl.textContent.includes('/')) {
       const [curStr, durStr] = timeEl.textContent.split('/');
@@ -426,28 +432,29 @@
         return { posSec: cur, durSec: dur };
       }
     }
-    // 2. Fallback to HTML5 <video> element
-    const posSec = video && Number.isFinite(video.currentTime) ? Math.floor(video.currentTime) : 0;
-    const durSec = video && Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
+    // 3. Last resort: HTML5 <video>
+    const posSec = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    const durSec = video && Number.isFinite(video.duration) ? video.duration : 0;
     return { posSec, durSec };
   }
 
   function syncTrayNow(forceResetPos = false) {
     const info = getNowPlayingInfo();
     const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
-    const isPlaying = !!(video && !video.paused && !video.ended);
+    const ds = document.documentElement.dataset || {};
+    const isPlaying = ds.ytmdPlaying === '1' || !!(video && !video.paused && !video.ended);
     const trackId = `${info.title}::${info.artist}`;
     const trackJustChanged = !!(info.title && lastSyncedTrackId && trackId !== lastSyncedTrackId);
     if (info.title) lastSyncedTrackId = trackId;
 
     let { posSec, durSec } = getLivePlaybackTime(video);
 
-    if (forceResetPos || (video && video.readyState < 1) || (trackJustChanged && posSec > 10 && durSec > 0 && posSec > durSec - 15)) {
+    if (forceResetPos || (video && video.readyState < 1) || (trackJustChanged && posSec > 10)) {
       posSec = 0;
     }
 
     const hiResArt = getHiResArtwork(info.artworkUrl);
-    const trayKey = `${info.title}|${info.artist}|${hiResArt}|${isPlaying}|${posSec}|${durSec}`;
+    const trayKey = `${info.title}|${info.artist}|${hiResArt}|${isPlaying}|${Math.floor(posSec)}|${Math.floor(durSec)}`;
     if (trayKey !== lastTraySyncKey || isPlaying || forceResetPos) {
       lastTraySyncKey = trayKey;
       chrome.runtime
@@ -464,9 +471,9 @@
           },
         })
         .then((res) => {
-          if (res && typeof res.seekTo === 'number' && video && Number.isFinite(video.duration)) {
-            video.currentTime = Math.max(0, Math.min(video.duration, res.seekTo));
-            setTimeout(() => syncTrayNow(false), 120);
+          if (res && typeof res.seekTo === 'number') {
+            window.dispatchEvent(new CustomEvent('ytmd-seek', { detail: res.seekTo }));
+            setTimeout(() => syncTrayNow(false), 150);
           }
         })
         .catch(() => {});
