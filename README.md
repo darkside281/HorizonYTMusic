@@ -55,8 +55,49 @@ The AppImage includes embedded `gh-releases-zsync` update metadata (`darkside281
 ```
 
 ## Requirements
-- Linux `x86_64` with **Chromium** (or Brave) and **Python 3**
-- Optional: `PyQt6` or `PySide6` (system tray & mini-player), `easyeffects` (PipeWire presets), `kdotool` or `xdotool` (Hide to Tray)
+- Linux `x86_64` with **Chromium** (or Brave / Vivaldi / Edge — native or Flatpak) and **Python 3**
+- Optional: `PyQt6` or `PySide6` (system tray & floating mini-player), `easyeffects` (PipeWire presets), `kdotool` or `xdotool` (Hide to Tray)
+
+## Distro Setup & Troubleshooting
+
+### Arch / CachyOS (KDE Plasma & Hyprland)
+```bash
+sudo pacman -S chromium python-pyqt6 fuse2
+# Optional: EasyEffects + Hide to Tray on KDE
+sudo pacman -S easyeffects kdotool
+```
+- **Hyprland / Sway:** Native Wayland is selected automatically on non-KDE Wayland sessions.
+- **KDE Plasma:** XWayland is selected by default so the bottom taskbar shows the custom Horizon aurora icon (you can switch between XWayland and Native Wayland anytime in **Studio → Desktop**).
+
+### Fedora (Workstation GNOME & KDE Spin)
+```bash
+sudo dnf install chromium python3-pyqt6
+# Optional: EasyEffects + media/window helpers
+sudo dnf install easyeffects playerctl xdotool
+```
+- **Fedora GNOME:** Install the *AppIndicator and KStatusNotifierItem Support* GNOME extension if you want the system tray icon visible in the top bar (Fedora KDE Spin shows it natively).
+
+### Ubuntu (22.04 / 24.04+)
+```bash
+# Required to run AppImages on Ubuntu
+sudo apt install libfuse2t64   # (use libfuse2 on Ubuntu 22.04)
+# Optional: System tray mini-player + media/window helpers
+sudo apt install python3-pyqt6 playerctl xdotool
+```
+- **Avoid Ubuntu's Snap Chromium:** Ubuntu's default `chromium` Snap is strictly sandboxed and can block `--load-extension` and Native Messaging from `~/.config/`. Use **Brave**, **Vivaldi**, or **Flatpak Chromium** (`flatpak install flathub org.chromium.Chromium`) instead.
+
+### Common Troubleshooting
+- **AppImage doesn't open / exits silently:**
+  - Run it from a terminal (`./Horizon-YT-Music-x86_64.AppImage`) or check the launch log:
+    ```bash
+    cat ~/.config/ytmusic-linux-profile/last-launch.log
+    ```
+  - Make sure FUSE2 is installed (or launch via **Gear Lever** / `APPIMAGE_EXTRACT_AND_RUN=1 ./Horizon-YT-Music-x86_64.AppImage`).
+  - Make sure a supported Chromium-based browser is installed.
+- **EasyEffects presets show up, but audio doesn't change:**
+  - Open EasyEffects → **Output → Players** and verify Chromium is enabled (not excluded/muted).
+- **Tray icon doesn't appear:**
+  - Verify `python3-pyqt6` (or `PySide6`) is installed, and on GNOME ensure the *AppIndicator* extension is enabled.
 
 ## Disclaimer
 **Horizon YT Music** is an independent, unofficial open-source project and is **not** affiliated with, endorsed by, sponsored by, or officially connected to **YouTube**, **YouTube Music**, **Google LLC**, or **Alphabet Inc.** All product names, logos, brands, and trademarks are the property of their respective owners. This application simply provides a customizable desktop shell and local UI/audio enhancements around the official YouTube Music web experience (`music.youtube.com`).
