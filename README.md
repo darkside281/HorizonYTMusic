@@ -55,3 +55,7 @@ chmod +x Horizon-YT-Music-x86_64.AppImage
 ## Requirements
 - Linux `x86_64` with **Chromium** (or Brave) and **Python 3**
 - Optional: `PyQt6` or `PySide6` (system tray & mini-player), `easyeffects` (PipeWire presets), `kdotool` or `xdotool` (Hide to Tray)
+
+## Disclaimer
+**Horizon YT Music** is an independent, unofficial open-source project and is **not** affiliated with, endorsed by, sponsored by, or officially connected to **YouTube**, **YouTube Music**, **Google LLC**, or **Alphabet Inc.** All product names, logos, brands, and trademarks are the property of their respective owners. This application simply provides a customizable desktop shell and local UI/audio enhancements around the official YouTube Music web experience (`music.youtube.com`).
+
