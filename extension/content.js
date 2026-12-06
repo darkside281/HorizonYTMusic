@@ -415,22 +415,27 @@
   }
 
   function getLivePlaybackTime(video) {
-    // 1. Prefer #movie_player.getCurrentTime()/getDuration() mirrored from MAIN world (accurate across gapless MSE tracks)
+    // 1. Prefer YouTube Music's own displayed "1:01 / 3:02" readout in <ytmusic-player-bar>
+    //    (immune to gapless MSE cumulative timestamps and partial segment durations)
+    const bar = document.querySelector('ytmusic-player-bar');
+    if (bar) {
+      const timeEl = bar.querySelector('.time-info, span.time-info, #left-controls .time-info');
+      const rawText = (timeEl && timeEl.textContent) || bar.textContent || '';
+      const match = rawText.match(/(\d+:\d{2}(?::\d{2})?)\s*\/\s*(\d+:\d{2}(?::\d{2})?)/);
+      if (match) {
+        const cur = parseTimeStr(match[1]);
+        const dur = parseTimeStr(match[2]);
+        if (cur !== null && dur !== null && dur > 0) {
+          return { posSec: cur, durSec: dur };
+        }
+      }
+    }
+    // 2. Fallback: #movie_player.getCurrentTime()/getDuration() mirrored from MAIN world
     const ds = document.documentElement.dataset || {};
     const mpPos = Number(ds.ytmdPos);
     const mpDur = Number(ds.ytmdDur);
     if (ds.ytmdPos !== '' && ds.ytmdDur !== '' && Number.isFinite(mpPos) && Number.isFinite(mpDur) && mpDur > 0) {
       return { posSec: Math.max(0, mpPos), durSec: mpDur };
-    }
-    // 2. Fallback: visible ".time-info" ("0:03 / 7:39")
-    const timeEl = document.querySelector('ytmusic-player-bar .time-info, ytmusic-player-bar span.time-info');
-    if (timeEl && timeEl.textContent && timeEl.textContent.includes('/')) {
-      const [curStr, durStr] = timeEl.textContent.split('/');
-      const cur = parseTimeStr(curStr);
-      const dur = parseTimeStr(durStr);
-      if (cur !== null && dur !== null && dur > 0) {
-        return { posSec: cur, durSec: dur };
-      }
     }
     // 3. Last resort: HTML5 <video>
     const posSec = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;

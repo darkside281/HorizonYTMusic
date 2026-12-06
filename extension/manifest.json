@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Horizon YT Music",
-  "version": "2.3.5",
+  "version": "2.3.6",
   "description": "Horizon YT Music — standalone YouTube Music for Linux with live themes, Spotify 3-Pane layout, EasyEffects, EQ, visualizer, and tray mini-player.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuRlUmF3nj+7pjAIxiKuFTzuM5UUGd7OEq5cDJDIGzP/Zf/cycciygF8qVFuderKdEwaDZ3PuYqLSSNdXOiFcKvRvVGBbd9bUuNjA13vaOooXyEyhbcXRGp1N6WxvKk+syJTYm7w+FzZ0j4bs4ggz5ov2yrkFKwQH8BtECq0r24l4Iev2gbh1ZRrskHLwTTZnMGGeR7ffW/z97pGHaoLdUzcJ18ub9pMZAvS4EoKB1I8cA/1ouib5HLfqrmypSK4VTw+CRu+Aop/rqEEqiUpEJ8KW4k6MvPj+GDCCnzkdw3knG9r1u2OSoKBQG4masUWypd45di9gn77tqA3sv+4oUQIDAQAB",
   "icons": {
