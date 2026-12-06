@@ -404,6 +404,34 @@
     if (open) updateAmbientOverlay();
   }
 
+  function parseTimeStr(str) {
+    const parts = String(str || '')
+      .trim()
+      .split(':')
+      .map((n) => parseInt(n, 10));
+    if (parts.some((n) => !Number.isFinite(n))) return null;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return null;
+  }
+
+  function getLivePlaybackTime(video) {
+    // 1. Prefer YouTube Music's own visible ".time-info" ("0:03 / 7:39") — always exact on track change
+    const timeEl = document.querySelector('ytmusic-player-bar .time-info, ytmusic-player-bar span.time-info');
+    if (timeEl && timeEl.textContent && timeEl.textContent.includes('/')) {
+      const [curStr, durStr] = timeEl.textContent.split('/');
+      const cur = parseTimeStr(curStr);
+      const dur = parseTimeStr(durStr);
+      if (cur !== null && dur !== null && dur > 0) {
+        return { posSec: cur, durSec: dur };
+      }
+    }
+    // 2. Fallback to HTML5 <video> element
+    const posSec = video && Number.isFinite(video.currentTime) ? Math.floor(video.currentTime) : 0;
+    const durSec = video && Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
+    return { posSec, durSec };
+  }
+
   function syncTrayNow(forceResetPos = false) {
     const info = getNowPlayingInfo();
     const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
@@ -412,17 +440,7 @@
     const trackJustChanged = !!(info.title && lastSyncedTrackId && trackId !== lastSyncedTrackId);
     if (info.title) lastSyncedTrackId = trackId;
 
-    let posSec = video && Number.isFinite(video.currentTime) ? Math.floor(video.currentTime) : 0;
-    let durSec = video && Number.isFinite(video.duration) ? Math.floor(video.duration) : 0;
-
-    // Cross-check YouTube Music's own progress bar when available
-    const ytmBar = document.querySelector('ytmusic-player-bar #progress-bar');
-    if (ytmBar) {
-      const barVal = Number(ytmBar.getAttribute('value') || ytmBar.getAttribute('aria-valuenow'));
-      const barMax = Number(ytmBar.getAttribute('max') || ytmBar.getAttribute('aria-valuemax'));
-      if (Number.isFinite(barMax) && barMax > 0) durSec = Math.floor(barMax);
-      if (Number.isFinite(barVal) && barVal >= 0) posSec = Math.floor(barVal);
-    }
+    let { posSec, durSec } = getLivePlaybackTime(video);
 
     if (forceResetPos || (video && video.readyState < 1) || (trackJustChanged && posSec > 10 && durSec > 0 && posSec > durSec - 15)) {
       posSec = 0;
