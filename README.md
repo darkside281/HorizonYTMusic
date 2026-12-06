@@ -1,6 +1,18 @@
-# Horizon YT Music
+<p align="center">
+  <img src="assets/icon.svg" alt="Horizon YT Music Logo" width="128" height="128" />
+</p>
 
-A standalone, highly customizable **YouTube Music** desktop app for Linux (`x86_64` AppImage), built on Chromium `--app` mode, a Manifest V3 Studio extension, a zero-dependency Python 3 native host, and a native Qt6 system tray mini-player.
+<h1 align="center">Horizon YT Music</h1>
+
+<p align="center">
+  A clean, fast, customizable standalone YouTube Music desktop app for Linux — designed with live aurora themes, Spotify 3-Pane &amp; Ambient layouts, native EasyEffects PipeWire integration, a 5-band EQ &amp; visualizer, and a floating Qt6 system tray mini-player.
+</p>
+
+<p align="center">
+  <strong>100% Free &amp; Open Source</strong> &nbsp;·&nbsp; <strong>No Paywalls or Pro Tiers</strong> &nbsp;·&nbsp; <strong>No Telemetry</strong> &nbsp;·&nbsp; <strong>Native Google Sign-In</strong> &nbsp;·&nbsp; <strong>~1 MB AppImage</strong>
+</p>
+
+---
 
 ## Highlights
 
