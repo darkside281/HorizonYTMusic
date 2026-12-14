@@ -804,6 +804,47 @@
       opacity: 0.92;
     }
 
+    /* Stylized Band / Artist Clearlogos */
+    .ytmd-artist-banner-logo {
+      max-height: 74px;
+      max-width: 340px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: block;
+      margin: -18px 0 14px 0;
+      align-self: flex-start;
+      filter: drop-shadow(0 4px 18px rgba(0, 0, 0, 0.72));
+    }
+
+    .ytmd-np-artist-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 3px;
+    }
+
+    .ytmd-np-artist-logo {
+      max-height: 26px;
+      max-width: 185px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: block;
+      filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.55));
+    }
+
+    .ytmd-ambient-artist-logo {
+      max-height: 42px;
+      max-width: 280px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: block;
+      margin: 4px auto 0;
+      filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.65));
+    }
+
     /* Private Wrapped Stats Tab */
     .ytmd-stats-grid {
       display: grid;

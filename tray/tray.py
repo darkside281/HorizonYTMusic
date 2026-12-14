@@ -18,9 +18,12 @@ try:
         QFrame,
         QHBoxLayout,
         QLabel,
+        QListWidget,
+        QListWidgetItem,
         QMenu,
         QProgressBar,
         QPushButton,
+        QSizeGrip,
         QSystemTrayIcon,
         QVBoxLayout,
         QWidget,
@@ -33,9 +36,12 @@ except ImportError:
         QFrame,
         QHBoxLayout,
         QLabel,
+        QListWidget,
+        QListWidgetItem,
         QMenu,
         QProgressBar,
         QPushButton,
+        QSizeGrip,
         QSystemTrayIcon,
         QVBoxLayout,
         QWidget,
@@ -483,6 +489,7 @@ class MiniPlayerPopup(QWidget):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
+        self._outer_layout = outer
 
         card = QFrame()
         card.setObjectName("card")
@@ -717,7 +724,43 @@ class MiniPlayerPopup(QWidget):
             self.raise_()
             self.activateWindow()
 
+    def toggle_fullscreen(self) -> None:
+        if not self._is_fullscreen:
+            self._normal_geo = self.geometry()
+            self._is_fullscreen = True
+            self.fs_btn.setToolTip("Exit Fullscreen (Esc / F11)")
+            self._outer_layout.setContentsMargins(0, 0, 0, 0)
+            screen = QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
+            self.showFullScreen()
+            if screen:
+                geo = screen.geometry()
+                self.setGeometry(geo)
+                QTimer.singleShot(20, lambda g=geo: self.setGeometry(g))
+        else:
+            self._is_fullscreen = False
+            self.fs_btn.setToolTip("Toggle Fullscreen (F11 / Esc)")
+            self._outer_layout.setContentsMargins(6, 6, 6, 6)
+            self.showNormal()
+            if self._normal_geo is not None:
+                self.setGeometry(self._normal_geo)
+                QTimer.singleShot(20, lambda g=self._normal_geo: self.setGeometry(g))
+        self._active_idx = -2
+        self.refresh(force=False)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape and self._is_fullscreen:
+            self.toggle_fullscreen()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_F11:
+            self.toggle_fullscreen()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def mousePressEvent(self, event) -> None:
+        if self._is_fullscreen:
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
@@ -885,6 +928,301 @@ class MiniPlayerPopup(QWidget):
         self.activateWindow()
 
 
+class LyricsPopup(QWidget):
+    def __init__(self, target_pid: int | None):
+        super().__init__(
+            None,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.target_pid = target_pid
+        self._drag_offset = None
+        self._lyrics_mtime = 0.0
+        self._lines: list[dict] = []
+        self._active_idx = -2
+        self._is_fullscreen = False
+        self._normal_geo = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 6, 6, 6)
+        self._outer_layout = outer
+
+        card = QFrame()
+        card.setObjectName("lyricsCard")
+        card.setStyleSheet(
+            """
+            QFrame#lyricsCard {
+                background-color: rgba(15, 20, 34, 242);
+                border: 1px solid rgba(56, 189, 248, 60);
+                border-radius: 16px;
+            }
+            QLabel#lyricsTitle {
+                color: #f8fafc;
+                font-size: 13.5px;
+                font-weight: 700;
+            }
+            QLabel#lyricsArtist {
+                color: #94a3b8;
+                font-size: 11.5px;
+            }
+            QPushButton#lyricsUtilBtn {
+                background-color: transparent;
+                color: #94a3b8;
+                border: none;
+                border-radius: 10px;
+                min-width: 24px;
+                max-width: 24px;
+                min-height: 24px;
+                max-height: 24px;
+                font-size: 12px;
+                font-weight: 700;
+            }
+            QPushButton#lyricsUtilBtn:hover {
+                background-color: rgba(255, 255, 255, 26);
+                color: #f8fafc;
+            }
+            QListWidget#lyricsList {
+                background: transparent;
+                border: none;
+                outline: none;
+            }
+            QListWidget#lyricsList::item {
+                padding: 7px 10px;
+                border-radius: 9px;
+                font-size: 14px;
+            }
+            QListWidget#lyricsList::item:hover {
+                background-color: rgba(255, 255, 255, 16);
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 6px;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(148, 163, 184, 70);
+                border-radius: 3px;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+            """
+        )
+        outer.addWidget(card)
+
+        vbox = QVBoxLayout(card)
+        vbox.setContentsMargins(14, 12, 14, 10)
+        vbox.setSpacing(8)
+
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        meta = QVBoxLayout()
+        meta.setSpacing(1)
+        self.title_label = QLabel("Synced Lyrics")
+        self.title_label.setObjectName("lyricsTitle")
+        self.artist_label = QLabel("Horizon YT Music")
+        self.artist_label.setObjectName("lyricsArtist")
+        meta.addWidget(self.title_label)
+        meta.addWidget(self.artist_label)
+        header.addLayout(meta, 1)
+
+        show_btn = QPushButton("↗")
+        show_btn.setObjectName("lyricsUtilBtn")
+        show_btn.setToolTip("Show Horizon YT Music")
+        show_btn.clicked.connect(lambda: control_ytm_window("show"))
+        header.addWidget(show_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+        self.fs_btn = QPushButton("⛶")
+        self.fs_btn.setObjectName("lyricsUtilBtn")
+        self.fs_btn.setToolTip("Toggle Fullscreen (F11 / Esc)")
+        self.fs_btn.clicked.connect(self.toggle_fullscreen)
+        header.addWidget(self.fs_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+        close_btn = QPushButton("✕")
+        close_btn.setObjectName("lyricsUtilBtn")
+        close_btn.setToolTip("Close lyrics window")
+        close_btn.clicked.connect(self.hide)
+        header.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignTop)
+        vbox.addLayout(header)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setObjectName("lyricsList")
+        self.list_widget.setWordWrap(True)
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_widget.itemClicked.connect(self._on_line_clicked)
+        vbox.addWidget(self.list_widget, 1)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        hint = QLabel("Click a lyric line to jump · Drag header to move")
+        hint.setStyleSheet("color: rgba(148, 163, 184, 150); font-size: 10.5px;")
+        footer.addWidget(hint, 1)
+        footer.addWidget(QSizeGrip(self), 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
+        vbox.addLayout(footer)
+
+        self.resize(390, 440)
+        self.setMinimumSize(300, 260)
+
+    def _on_line_clicked(self, item: QListWidgetItem) -> None:
+        t = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(t, (int, float)) and t >= 0:
+            try:
+                seek_file = os.path.join(get_profile_dir(), "seek-request")
+                os.makedirs(os.path.dirname(seek_file), exist_ok=True)
+                with open(seek_file, "w", encoding="utf-8") as f:
+                    f.write(f"{float(t):.2f}")
+            except OSError:
+                pass
+
+    def toggle_fullscreen(self) -> None:
+        if not self._is_fullscreen:
+            self._normal_geo = self.geometry()
+            self._is_fullscreen = True
+            self.fs_btn.setToolTip("Exit Fullscreen (Esc / F11)")
+            self._outer_layout.setContentsMargins(0, 0, 0, 0)
+            screen = QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
+            self.showFullScreen()
+            if screen:
+                geo = screen.geometry()
+                self.setGeometry(geo)
+                QTimer.singleShot(20, lambda g=geo: self.setGeometry(g))
+        else:
+            self._is_fullscreen = False
+            self.fs_btn.setToolTip("Toggle Fullscreen (F11 / Esc)")
+            self._outer_layout.setContentsMargins(6, 6, 6, 6)
+            self.showNormal()
+            if self._normal_geo is not None:
+                self.setGeometry(self._normal_geo)
+                QTimer.singleShot(20, lambda g=self._normal_geo: self.setGeometry(g))
+        self._active_idx = -2
+        self.refresh(force=False)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape and self._is_fullscreen:
+            self.toggle_fullscreen()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_F11:
+            self.toggle_fullscreen()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if self._is_fullscreen:
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_offset = None
+        event.accept()
+
+    def open_window(self) -> None:
+        self.refresh(force=True)
+        if not self.isVisible():
+            screen = QApplication.primaryScreen()
+            if screen:
+                geo = screen.availableGeometry()
+                self.move(geo.right() - self.width() - 24, geo.center().y() - self.height() // 2)
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def refresh(self, force: bool = False) -> None:
+        lyrics_path = os.path.join(get_profile_dir(), "current-lyrics.json")
+        state = get_mpris_state(self.target_pid)
+        if state.get("title"):
+            self.title_label.setText(state["title"])
+            self.artist_label.setText(state.get("artist") or "Horizon YT Music")
+
+        try:
+            mtime = os.path.getmtime(lyrics_path) if os.path.exists(lyrics_path) else 0.0
+        except OSError:
+            mtime = 0.0
+
+        if force or mtime != self._lyrics_mtime:
+            self._lyrics_mtime = mtime
+            self._lines = []
+            self._active_idx = -2
+            self.list_widget.clear()
+            data = {}
+            if mtime > 0:
+                try:
+                    with open(lyrics_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                except Exception:
+                    data = {}
+
+            raw_lines = data.get("lines") or []
+            if raw_lines:
+                self._lines = raw_lines
+                for ln in raw_lines:
+                    item = QListWidgetItem(str(ln.get("text") or "♪"))
+                    item.setData(Qt.ItemDataRole.UserRole, float(ln.get("time") or 0.0))
+                    self.list_widget.addItem(item)
+            elif data.get("instrumental"):
+                self.list_widget.addItem(QListWidgetItem("♪ Instrumental track"))
+            elif data.get("plain"):
+                for pl in str(data["plain"]).splitlines():
+                    self.list_widget.addItem(QListWidgetItem(pl or " "))
+            else:
+                self.list_widget.addItem(QListWidgetItem("No synced lyrics found for this track."))
+
+        if not self._lines:
+            return
+
+        pos = float(state.get("position") or 0.0)
+        active = -1
+        for i, ln in enumerate(self._lines):
+            if pos + 0.25 >= float(ln.get("time") or 0.0):
+                active = i
+            else:
+                break
+
+        if active != self._active_idx:
+            self._active_idx = active
+            active_pt = 24 if self._is_fullscreen else 13
+            inactive_pt = 17 if self._is_fullscreen else 11
+            align = Qt.AlignmentFlag.AlignHCenter if self._is_fullscreen else Qt.AlignmentFlag.AlignLeft
+            for i in range(self.list_widget.count()):
+                item = self.list_widget.item(i)
+                item.setTextAlignment(align)
+                font = item.font()
+                if i == active:
+                    font.setBold(True)
+                    font.setPointSize(active_pt)
+                    item.setFont(font)
+                    item.setForeground(QColor("#ffffff"))
+                    item.setBackground(QColor(56, 189, 248, 42))
+                elif i < active:
+                    font.setBold(False)
+                    font.setPointSize(inactive_pt)
+                    item.setFont(font)
+                    item.setForeground(QColor(226, 232, 240, 145))
+                    item.setBackground(QColor(0, 0, 0, 0))
+                else:
+                    font.setBold(False)
+                    font.setPointSize(inactive_pt)
+                    item.setFont(font)
+                    item.setForeground(QColor(148, 163, 184, 115))
+                    item.setBackground(QColor(0, 0, 0, 0))
+            if active >= 0:
+                target_item = self.list_widget.item(active)
+                if target_item:
+                    self.list_widget.scrollToItem(
+                        target_item,
+                        QListWidget.ScrollHint.PositionAtCenter,
+                    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--pid", type=int, default=0)
@@ -912,6 +1250,7 @@ def main(argv: list[str] | None = None) -> int:
 
     fallback_icon = os.path.join(args.icons_dir, "icon.png") if args.icons_dir else ""
     popup = MiniPlayerPopup(args.pid or None, fallback_icon)
+    lyrics_popup = LyricsPopup(args.pid or None)
 
     tray = QSystemTrayIcon(load_icon(current_style["value"]), app)
     tray.setToolTip("Horizon YT Music")
@@ -929,6 +1268,10 @@ def main(argv: list[str] | None = None) -> int:
     show_mini_action = QAction("Pop-out Mini Player", menu)
     show_mini_action.triggered.connect(lambda: popup.open_pinned(tray))
     menu.addAction(show_mini_action)
+
+    show_lyrics_action = QAction("Pop-out Synced Lyrics", menu)
+    show_lyrics_action.triggered.connect(lyrics_popup.open_window)
+    menu.addAction(show_lyrics_action)
     menu.addSeparator()
 
     play_action = QAction("Play / Pause", menu)
@@ -980,6 +1323,7 @@ def main(argv: list[str] | None = None) -> int:
                 except OSError:
                     pass
         popup.hide()
+        lyrics_popup.hide()
         tray.hide()
         app.quit()
 
@@ -1001,6 +1345,10 @@ def main(argv: list[str] | None = None) -> int:
         os.path.dirname(state_file),
         "popout-trigger",
     )
+    lyrics_trigger_file = os.path.join(
+        os.path.dirname(state_file),
+        "lyrics-popout-trigger",
+    )
 
     timer = QTimer()
     timer.setInterval(250)
@@ -1011,6 +1359,7 @@ def main(argv: list[str] | None = None) -> int:
         if tick_count["n"] % 4 == 0:
             if args.pid and not pid_alive(args.pid):
                 popup.hide()
+                lyrics_popup.hide()
                 tray.hide()
                 app.quit()
                 return
@@ -1023,8 +1372,16 @@ def main(argv: list[str] | None = None) -> int:
             except OSError:
                 pass
             popup.open_pinned(tray)
+        if os.path.exists(lyrics_trigger_file):
+            try:
+                os.remove(lyrics_trigger_file)
+            except OSError:
+                pass
+            lyrics_popup.open_window()
         if popup.isVisible():
             popup.refresh()
+        if lyrics_popup.isVisible():
+            lyrics_popup.refresh()
 
     timer.timeout.connect(tick)
     timer.start()

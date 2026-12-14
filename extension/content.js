@@ -9,11 +9,15 @@
     enhancedLyrics: true,
     syncedLyrics: true,
     ambientReactive: true,
+    artistLogoMode: 'logo',
     customAccentEnabled: false,
     customAccentColor: '#ff4e6a',
+    progressBarStyle: 'aurora',
+    progressBarCustomColor: '#38bdf8',
     glassBlur: 22,
     tintAlpha: 28,
     uiScale: 100,
+    audioEngine: 'builtin',
     eqPreset: 'flat',
     eqGains: [0, 0, 0, 0, 0],
     volumeBoost: 100,
@@ -37,6 +41,7 @@
     showHideToTrayBtn: true,
     notifications: false,
     shortcutsEnabled: true,
+    blockBrowserShortcuts: true,
   };
 
   let config = { ...DEFAULT_CONFIG };
@@ -52,6 +57,8 @@
   let updateCheckState = null;
   let updateCheckLoading = false;
   const lyricsCache = new Map();
+  const artistLogoCache = new Map();
+  const artistLogoInFlight = new Set();
   let currentLyricsTrackKey = '';
   let currentLyricsData = null;
   let lastActiveLyricIdx = -2;
@@ -123,10 +130,11 @@
     if (info.artworkUrl) tr.artworkUrl = info.artworkUrl;
 
     if (!listeningStats.artists[cleanArtist]) {
-      listeningStats.artists[cleanArtist] = { name: cleanArtist, plays: 0, seconds: 0 };
+      listeningStats.artists[cleanArtist] = { name: cleanArtist, plays: 0, seconds: 0, artworkUrl: info.artworkUrl || '', avatarUrl: '' };
     }
     const ar = listeningStats.artists[cleanArtist];
     ar.seconds = (ar.seconds || 0) + 1;
+    if (info.artworkUrl && !ar.artworkUrl) ar.artworkUrl = info.artworkUrl;
 
     if (!statsCurrentCounted && statsCurrentTrackSecs >= 10) {
       statsCurrentCounted = true;
@@ -285,11 +293,12 @@
     ensureStyleTag('ytmd-custom-style').textContent = config.customCss || '';
 
     if (window.YTM_AUDIO) {
+      const useEasyEffects = config.audioEngine === 'easyeffects';
       window.YTM_AUDIO.applyAudioConfig({
-        eqPreset: config.eqPreset,
-        eqGains: config.eqGains,
-        volumeBoost: config.volumeBoost,
-        normalizeAudio: config.normalizeAudio,
+        eqPreset: useEasyEffects ? 'flat' : config.eqPreset,
+        eqGains: useEasyEffects ? [0, 0, 0, 0, 0] : config.eqGains,
+        volumeBoost: useEasyEffects ? 100 : config.volumeBoost,
+        normalizeAudio: useEasyEffects ? false : config.normalizeAudio,
         playbackSpeed: config.playbackSpeed,
         visualizer: config.visualizer,
         autoDismissStillListening: config.autoDismissStillListening,
@@ -425,6 +434,23 @@
     return lines.sort((a, b) => a.time - b.time);
   }
 
+  function pushLyricsToPopout(title, artist, entry) {
+    if (!entry) return;
+    chrome.runtime
+      .sendMessage({
+        type: 'easyEffects',
+        payload: {
+          action: 'saveLyricsCache',
+          title: title || '',
+          artist: artist || '',
+          lines: entry.lines || [],
+          plain: entry.plain || '',
+          instrumental: !!entry.instrumental,
+        },
+      })
+      .catch(() => {});
+  }
+
   async function ensureLyricsForTrack(title, artist, duration) {
     if (!config.syncedLyrics || !title) return;
     const key = `${title}::${artist}`;
@@ -435,6 +461,7 @@
     if (lyricsCache.has(key)) {
       currentLyricsData = lyricsCache.get(key);
       renderSyncedLyricsContainers(true);
+      pushLyricsToPopout(title, artist, currentLyricsData);
       return;
     }
 
@@ -469,6 +496,7 @@
       }
       currentLyricsData = entry;
       renderSyncedLyricsContainers(true);
+      pushLyricsToPopout(title, artist, entry);
     } catch {
       if (currentLyricsTrackKey === key) {
         currentLyricsData = { loading: false, lines: [], plain: '', instrumental: false };
@@ -608,6 +636,277 @@
     }
   }
 
+  function cleanPrimaryArtist(artistStr) {
+    return String(artistStr || '')
+      .split(/\s*(?:•|·|&|,|\band\b|\bfeat\.?|\bft\.?)\s*/i)[0]
+      .replace(/\s*-\s*Topic$/i, '')
+      .trim();
+  }
+
+  function getArtistLogoMode() {
+    if (config.artistLogoMode === 'text' || config.artistLogoMode === 'logo' || config.artistLogoMode === 'logo-text') {
+      return config.artistLogoMode;
+    }
+    return config.artistLogos === false ? 'text' : 'logo';
+  }
+
+  function requestArtistLogo(artistStr, onReady) {
+    if (getArtistLogoMode() === 'text') return null;
+    const clean = cleanPrimaryArtist(artistStr);
+    if (!clean) return null;
+    const key = clean.toLowerCase();
+    if (artistLogoCache.has(key)) return artistLogoCache.get(key) || null;
+    if (artistLogoInFlight.has(key)) return null;
+    artistLogoInFlight.add(key);
+
+    chrome.runtime
+      .sendMessage({
+        type: 'easyEffects',
+        payload: { action: 'fetchArtistLogo', artist: clean },
+      })
+      .then((res) => {
+        const url = res?.ok && res.logoUrl ? res.logoUrl : '';
+        artistLogoCache.set(key, url);
+        if (url && typeof onReady === 'function') onReady(url);
+      })
+      .catch(() => {
+        artistLogoCache.set(key, '');
+      })
+      .finally(() => {
+        artistLogoInFlight.delete(key);
+      });
+    return null;
+  }
+
+  function applyArtistBannerLogo() {
+    const mode = getArtistLogoMode();
+    const headers = document.querySelectorAll(
+      'ytmusic-immersive-header-renderer .title, ytmusic-visual-header-renderer .title'
+    );
+    for (const titleEl of headers) {
+      const existingImg = titleEl.parentElement?.querySelector('.ytmd-artist-banner-logo');
+      if (mode === 'text') {
+        if (existingImg) existingImg.remove();
+        titleEl.style.display = '';
+        continue;
+      }
+      const artistName = (titleEl.textContent || '').trim();
+      if (!artistName) continue;
+      const clean = cleanPrimaryArtist(artistName);
+      if (existingImg && existingImg.dataset.artist === clean.toLowerCase()) {
+        titleEl.style.display = mode === 'logo-text' ? '' : 'none';
+        continue;
+      }
+      const logoUrl = requestArtistLogo(artistName, () => applyArtistBannerLogo());
+      if (logoUrl) {
+        if (existingImg) existingImg.remove();
+        const img = el('img', {
+          className: 'ytmd-artist-banner-logo',
+          src: logoUrl,
+          alt: artistName,
+          title: artistName,
+          'data-artist': clean.toLowerCase(),
+        });
+        img.addEventListener('error', () => {
+          img.remove();
+          titleEl.style.display = '';
+        });
+        titleEl.parentElement.insertBefore(img, titleEl);
+        titleEl.style.display = mode === 'logo-text' ? '' : 'none';
+      } else {
+        if (existingImg) existingImg.remove();
+        titleEl.style.display = '';
+      }
+    }
+  }
+
+  function renderArtistTextOrLogo(containerEl, artistText, logoClass, fallbackText) {
+    if (!containerEl) return;
+    const mode = getArtistLogoMode();
+    const display = artistText || fallbackText;
+    const clean = cleanPrimaryArtist(artistText);
+    const logoUrl = artistText
+      ? requestArtistLogo(artistText, () => {
+          updateNowPlayingPanel();
+          updateAmbientOverlay();
+        })
+      : null;
+
+    if (logoUrl && mode !== 'text') {
+      const renderKey = `${mode}|${logoUrl}|${display}`;
+      if (containerEl.dataset.logoRenderKey === renderKey) return;
+      containerEl.dataset.logoRenderKey = renderKey;
+      while (containerEl.firstChild) containerEl.removeChild(containerEl.firstChild);
+      const img = el('img', {
+        className: logoClass,
+        src: logoUrl,
+        alt: display,
+        title: display,
+        'data-artist': clean.toLowerCase(),
+      });
+      img.addEventListener('error', () => {
+        containerEl.dataset.logoRenderKey = '';
+        containerEl.textContent = display;
+      });
+      if (mode === 'logo-text') {
+        const wrap = el('span', { className: 'ytmd-np-artist-wrap' }, [
+          img,
+          el('span', { textContent: display }),
+        ]);
+        containerEl.appendChild(wrap);
+      } else {
+        containerEl.appendChild(img);
+      }
+    } else {
+      containerEl.dataset.logoRenderKey = '';
+      if (containerEl.querySelector('img') || containerEl.textContent !== display) {
+        containerEl.textContent = display;
+      }
+    }
+  }
+
+  function getProgressBarColors() {
+    const mode = config.progressBarStyle || 'aurora';
+    if (mode === 'aurora') {
+      return {
+        bg: 'linear-gradient(90deg, #2DD4BF 0%, #38BDF8 50%, #A855F7 100%)',
+        stops: ['#2DD4BF', '#38BDF8', '#A855F7'],
+        knob: '#5EEAD4',
+      };
+    }
+    if (mode === 'emerald') return { bg: 'linear-gradient(90deg, #10B981, #34D399)', stops: ['#10B981', '#34D399'], knob: '#34D399' };
+    if (mode === 'violet') return { bg: 'linear-gradient(90deg, #8B5CF6, #D946EF)', stops: ['#8B5CF6', '#D946EF'], knob: '#C084FC' };
+    if (mode === 'rose') return { bg: 'linear-gradient(90deg, #F43F5E, #FB7185)', stops: ['#F43F5E', '#FB7185'], knob: '#FB7185' };
+    if (mode === 'amber') return { bg: 'linear-gradient(90deg, #F59E0B, #FBBF24)', stops: ['#F59E0B', '#FBBF24'], knob: '#FBBF24' };
+    if (mode === 'custom') {
+      const c = config.progressBarCustomColor || '#38bdf8';
+      return { bg: c, stops: [c, c], knob: c };
+    }
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--ytmd-accent').trim() || '#38bdf8';
+    return { bg: accent, stops: [accent, accent], knob: accent };
+  }
+
+  function applyProgressBarStyle() {
+    const { bg, stops, knob } = getProgressBarColors();
+    const isGrad = bg.includes('gradient');
+    const css = `
+      html,
+      body,
+      ytmusic-app,
+      ytmusic-player-bar,
+      .ytMusicMiniPlayerProgressBarWrapper,
+      .ytMusicMiniPlayerProgressBar {
+        --paper-slider-active-color: ${knob} !important;
+        --paper-slider-knob-color: ${knob} !important;
+        --paper-slider-knob-start-color: ${knob} !important;
+        --paper-progress-active-color: ${knob} !important;
+        --ytmusic-player-bar-progress-color: ${bg} !important;
+        --yt-spec-static-brand-red: ${knob} !important;
+        accent-color: ${knob} !important;
+      }
+      input.ytMusicMiniPlayerProgressBar::-webkit-slider-thumb {
+        background: ${knob} !important;
+        background-color: ${knob} !important;
+        border-color: ${knob} !important;
+        box-shadow: 0 0 10px ${knob} !important;
+      }
+      #primaryProgress,
+      #primaryProgress::before,
+      #primaryProgress::after,
+      [data-ytmd-prog="1"],
+      [data-ytmd-prog="1"]::before,
+      [data-ytmd-prog="1"]::after {
+        background: ${bg} !important;
+        background-color: ${knob} !important;
+        background-image: ${isGrad ? bg : 'none'} !important;
+      }
+      #sliderKnobInner,
+      .slider-knob-inner,
+      [data-ytmd-knob="1"] {
+        background: ${knob} !important;
+        background-color: ${knob} !important;
+        border-color: ${knob} !important;
+        box-shadow: 0 0 10px ${knob} !important;
+      }
+    `;
+
+    let tag = document.head?.querySelector('#ytmd-prog-override');
+    if (!tag && document.head) {
+      tag = document.createElement('style');
+      tag.id = 'ytmd-prog-override';
+      document.head.appendChild(tag);
+    }
+    if (tag && tag.textContent !== css) tag.textContent = css;
+
+    // 1. Modern Wiz MiniPlayer (<input class="ytMusicMiniPlayerProgressBar"> inside .ytMusicMiniPlayerProgressBarWrapper)
+    const wizInput = document.querySelector('input.ytMusicMiniPlayerProgressBar');
+    if (wizInput) {
+      const applyWizStyle = (force = false) => {
+        const { stops: curStops, knob: curKnob } = getProgressBarColors();
+        const val = parseFloat(wizInput.value || '0') || 0;
+        const max = parseFloat(wizInput.max || '100') || 100;
+        const pct = max > 0 ? Math.max(0, Math.min(100, (val / max) * 100)) : 0;
+        const pctStr = pct.toFixed(1);
+        const styleKey = `${config.progressBarStyle || 'aurora'}|${config.progressBarCustomColor || ''}|${pctStr}`;
+        if (!force && wizInput.dataset.ytmdProgKey === styleKey) return;
+
+        let trackGrad;
+        if (curStops.length >= 3) {
+          trackGrad = `linear-gradient(90deg, ${curStops[0]} 0%, ${curStops[1]} ${(pct * 0.5).toFixed(1)}%, ${curStops[2]} ${pctStr}%, rgba(255,255,255,0.22) ${pctStr}%, rgba(255,255,255,0.22) 100%)`;
+        } else {
+          trackGrad = `linear-gradient(90deg, ${curStops[0]} 0%, ${curStops[1]} ${pctStr}%, rgba(255,255,255,0.22) ${pctStr}%, rgba(255,255,255,0.22) 100%)`;
+        }
+        if (wizInput._ytmdObs) wizInput._ytmdObs.disconnect();
+        wizInput.dataset.ytmdProgKey = styleKey;
+        wizInput.style.setProperty('background', trackGrad, 'important');
+        wizInput.style.setProperty('background-image', trackGrad, 'important');
+        wizInput.style.setProperty('accent-color', curKnob, 'important');
+        if (wizInput._ytmdObs) wizInput._ytmdObs.observe(wizInput, { attributes: true, attributeFilter: ['style', 'aria-valuenow'] });
+      };
+
+      if (!wizInput._ytmdObs) {
+        wizInput._ytmdObs = new MutationObserver(() => {
+          applyWizStyle(true);
+        });
+        wizInput._ytmdObs.observe(wizInput, { attributes: true, attributeFilter: ['style', 'aria-valuenow'] });
+        wizInput.addEventListener('input', () => applyWizStyle(true), { passive: true });
+      }
+      applyWizStyle(false);
+
+      // Also check any sibling fill divs inside .ytMusicMiniPlayerProgressBarWrapper
+      const wrapper = wizInput.closest('.ytMusicMiniPlayerProgressBarWrapper');
+      if (wrapper) {
+        for (const child of wrapper.querySelectorAll('*')) {
+          if (child === wizInput) continue;
+          const cs = getComputedStyle(child);
+          const allBg = `${cs.backgroundImage} ${cs.backgroundColor}`;
+          if (child.dataset?.ytmdProg === '1' || allBg.includes('255, 0,') || allBg.includes('255, 22,') || allBg.includes('255, 39,') || allBg.includes('240, 0,')) {
+            child.dataset.ytmdProg = '1';
+            child.style.setProperty('background', bg, 'important');
+            child.style.setProperty('background-image', isGrad ? bg : 'none', 'important');
+            child.style.setProperty('background-color', knob, 'important');
+          }
+        }
+      }
+    }
+
+    // 2. Classic ytmusic-player-bar fallback
+    const playerBar = document.querySelector('ytmusic-player-bar');
+    if (playerBar) {
+      playerBar.style.setProperty('--paper-slider-active-color', knob);
+      playerBar.style.setProperty('--paper-slider-knob-color', knob);
+      playerBar.style.setProperty('--paper-progress-active-color', knob);
+      for (const elNode of playerBar.querySelectorAll('#primaryProgress')) {
+        elNode.style.setProperty('background', bg, 'important');
+        elNode.style.setProperty('background-image', isGrad ? bg : 'none', 'important');
+      }
+      for (const elNode of playerBar.querySelectorAll('#sliderKnobInner')) {
+        elNode.style.setProperty('background', knob, 'important');
+        elNode.style.setProperty('border-color', knob, 'important');
+      }
+    }
+  }
+
   function updateNowPlayingPanel() {
     placeStudioControls();
     const panel = document.getElementById('ytmd-now-playing-panel');
@@ -639,11 +938,12 @@
       }
     }
     if (titleEl) titleEl.textContent = info.title || 'Nothing Playing';
-    if (artistEl) artistEl.textContent = info.artist || 'Pick a song to start listening';
+    renderArtistTextOrLogo(artistEl, info.artist, 'ytmd-np-artist-logo', 'Pick a song to start listening');
     if (audioInfoEl) {
-      const eeText = easyEffectsState?.running
-        ? `EasyEffects: ${easyEffectsState.bypassed ? 'Bypassed' : easyEffectsState.activePreset || 'Active'}`
-        : `EQ: ${config.eqPreset || 'Flat'} · Speed: ${Number(config.playbackSpeed || 1).toFixed(2)}×`;
+      const eeText =
+        config.audioEngine === 'easyeffects' && easyEffectsState?.running
+          ? `EasyEffects: ${easyEffectsState.bypassed ? 'Bypassed' : easyEffectsState.activePreset || 'Active'}`
+          : `Built-in EQ: ${config.eqPreset || 'Flat'} · Speed: ${Number(config.playbackSpeed || 1).toFixed(2)}×`;
       audioInfoEl.textContent = eeText;
     }
   }
@@ -674,7 +974,7 @@
     if (bg && hiRes) bg.style.backgroundImage = `url("${hiRes}")`;
     if (art && hiRes && art.src !== hiRes) art.src = hiRes;
     if (title) title.textContent = info.title || 'Horizon YT Music';
-    if (artist) artist.textContent = info.artist || 'Pick a song to start listening';
+    renderArtistTextOrLogo(artist, info.artist, 'ytmd-ambient-artist-logo', 'Pick a song to start listening');
 
     const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
     const playing = !!(video && !video.paused && !video.ended);
@@ -915,6 +1215,8 @@
       attachVideoTrayListeners();
       updateNowPlayingPanel();
       updateAmbientOverlay();
+      applyArtistBannerLogo();
+      applyProgressBarStyle();
       if (info.title) {
         const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
         const { durSec } = getLivePlaybackTime(v);
@@ -1114,27 +1416,43 @@
 
   function renderAudioTab(container, rerender) {
     const audio = window.YTM_AUDIO;
+    const activeEngine = config.audioEngine === 'easyeffects' ? 'easyeffects' : 'builtin';
 
-    // EasyEffects (PipeWire) Integration
-    const eeSection = el('div', { className: 'ytmd-section' });
-    const eeStatusText = easyEffectsLoading
-      ? 'Checking…'
-      : !easyEffectsState
-      ? 'Click Refresh'
-      : !easyEffectsState.available
-      ? 'Host not registered'
-      : !easyEffectsState.installed
-      ? 'Not installed'
-      : easyEffectsState.running
-      ? easyEffectsState.bypassed
-        ? 'Running (Bypassed)'
-        : 'Running'
-      : 'Installed (Stopped)';
-
-    eeSection.appendChild(
-      el('div', { className: 'ytmd-section-label' }, [
-        el('span', { textContent: 'EasyEffects (PipeWire)' }),
-        el('span', { className: 'ytmd-slider-value', textContent: eeStatusText }),
+    // Audio Processing Engine Switcher (Built-in vs EasyEffects)
+    container.appendChild(
+      el('div', { className: 'ytmd-section' }, [
+        el('div', { className: 'ytmd-section-label', textContent: 'Audio Processing Engine' }),
+        el(
+          'div',
+          { className: 'ytmd-chip-row' },
+          [
+            { id: 'builtin', label: 'Built-in Studio Audio' },
+            { id: 'easyeffects', label: 'EasyEffects (PipeWire)' },
+          ].map((eng) =>
+            el('button', {
+              className: `ytmd-chip${activeEngine === eng.id ? ' active' : ''}`,
+              textContent: eng.label,
+              onClick: async () => {
+                await saveConfig({ audioEngine: eng.id });
+                if (eng.id === 'builtin' && easyEffectsState?.running && !easyEffectsState.bypassed) {
+                  await queryEasyEffects({ action: 'toggleBypass', targetBypass: true });
+                } else if (eng.id === 'easyeffects' && easyEffectsState?.running && easyEffectsState.bypassed) {
+                  await queryEasyEffects({ action: 'toggleBypass', targetBypass: false });
+                }
+                updateNowPlayingPanel();
+                showToast(`Audio Engine: ${eng.label}`);
+                rerender();
+              },
+            })
+          )
+        ),
+        el('div', {
+          className: 'ytmd-theme-card-desc',
+          textContent:
+            activeEngine === 'easyeffects'
+              ? 'Using EasyEffects PipeWire presets (built-in EQ & booster automatically bypassed).'
+              : 'Using built-in 5-band EQ, volume booster & normalization (EasyEffects bypassed if running).',
+        }),
       ])
     );
 
@@ -1146,92 +1464,115 @@
       });
     }
 
-    if (easyEffectsState?.installed) {
-      const eeActions = el('div', { className: 'ytmd-chip-row' });
+    // EasyEffects (PipeWire) Integration — shown when EasyEffects engine is selected
+    if (activeEngine === 'easyeffects') {
+      const eeSection = el('div', { className: 'ytmd-section' });
+      const eeStatusText = easyEffectsLoading
+        ? 'Checking…'
+        : !easyEffectsState
+        ? 'Click Refresh'
+        : !easyEffectsState.available
+        ? 'Host not registered'
+        : !easyEffectsState.installed
+        ? 'Not installed'
+        : easyEffectsState.running
+        ? easyEffectsState.bypassed
+          ? 'Running (Bypassed)'
+          : 'Running'
+        : 'Installed (Stopped)';
 
-      if (!easyEffectsState.running) {
+      eeSection.appendChild(
+        el('div', { className: 'ytmd-section-label' }, [
+          el('span', { textContent: 'EasyEffects (PipeWire)' }),
+          el('span', { className: 'ytmd-slider-value', textContent: eeStatusText }),
+        ])
+      );
+
+      if (easyEffectsState?.installed) {
+        const eeActions = el('div', { className: 'ytmd-chip-row' });
+
+        if (!easyEffectsState.running) {
+          eeActions.appendChild(
+            el('button', {
+              className: 'ytmd-chip',
+              textContent: '▶ Start EasyEffects Service',
+              onClick: async () => {
+                await queryEasyEffects({ action: 'startService' });
+                showToast('Starting EasyEffects…');
+                setTimeout(async () => {
+                  await queryEasyEffects({ action: 'status' });
+                  rerender();
+                }, 1200);
+              },
+            })
+          );
+        } else {
+          eeActions.appendChild(
+            el('button', {
+              className: `ytmd-chip${easyEffectsState.bypassed ? ' active' : ''}`,
+              textContent: easyEffectsState.bypassed ? 'Bypass: ON' : 'Bypass: OFF',
+              onClick: async () => {
+                const targetBypass = !easyEffectsState.bypassed;
+                await queryEasyEffects({ action: 'toggleBypass', targetBypass });
+                showToast(easyEffectsState.bypassed ? 'EasyEffects Bypassed' : 'EasyEffects Active');
+                updateNowPlayingPanel();
+                rerender();
+              },
+            })
+          );
+        }
+
         eeActions.appendChild(
           el('button', {
             className: 'ytmd-chip',
-            textContent: '▶ Start EasyEffects Service',
+            textContent: '↻ Refresh',
             onClick: async () => {
-              await queryEasyEffects({ action: 'startService' });
-              showToast('Starting EasyEffects…');
-              setTimeout(async () => {
-                await queryEasyEffects({ action: 'status' });
-                rerender();
-              }, 1200);
-            },
-          })
-        );
-      } else {
-        eeActions.appendChild(
-          el('button', {
-            className: `ytmd-chip${easyEffectsState.bypassed ? ' active' : ''}`,
-            textContent: easyEffectsState.bypassed ? 'Bypass: ON' : 'Bypass: OFF',
-            onClick: async () => {
-              const targetBypass = !easyEffectsState.bypassed;
-              await queryEasyEffects({ action: 'toggleBypass', targetBypass });
-              showToast(easyEffectsState.bypassed ? 'EasyEffects Bypassed' : 'EasyEffects Active');
-              updateNowPlayingPanel();
+              easyEffectsLoading = true;
+              rerender();
+              await queryEasyEffects({ action: 'status' });
+              easyEffectsLoading = false;
               rerender();
             },
           })
         );
-      }
+        eeSection.appendChild(eeActions);
 
-      eeActions.appendChild(
-        el('button', {
-          className: 'ytmd-chip',
-          textContent: '↻ Refresh',
-          onClick: async () => {
-            easyEffectsLoading = true;
-            rerender();
-            await queryEasyEffects({ action: 'status' });
-            easyEffectsLoading = false;
-            rerender();
-          },
-        })
-      );
-      eeSection.appendChild(eeActions);
-
-      if (Array.isArray(easyEffectsState.presets) && easyEffectsState.presets.length > 0) {
-        const presetChips = el(
-          'div',
-          { className: 'ytmd-chip-row' },
-          easyEffectsState.presets.map((presetName) =>
-            el('button', {
-              className: `ytmd-chip${easyEffectsState.activePreset === presetName ? ' active' : ''}`,
-              textContent: presetName,
-              onClick: async () => {
-                await queryEasyEffects({ action: 'loadPreset', preset: presetName });
-                if (config.autoFlattenBrowserEq) {
-                  await saveConfig({ eqPreset: 'flat', eqGains: [0, 0, 0, 0, 0] });
-                }
-                showToast(`EasyEffects: ${presetName}`);
-                rerender();
-              },
+        if (Array.isArray(easyEffectsState.presets) && easyEffectsState.presets.length > 0) {
+          const presetChips = el(
+            'div',
+            { className: 'ytmd-chip-row' },
+            easyEffectsState.presets.map((presetName) =>
+              el('button', {
+                className: `ytmd-chip${easyEffectsState.activePreset === presetName ? ' active' : ''}`,
+                textContent: presetName,
+                onClick: async () => {
+                  await queryEasyEffects({ action: 'loadPreset', preset: presetName });
+                  showToast(`EasyEffects: ${presetName}`);
+                  rerender();
+                },
+              })
+            )
+          );
+          eeSection.appendChild(presetChips);
+        } else {
+          eeSection.appendChild(
+            el('div', {
+              className: 'ytmd-theme-card-desc',
+              textContent: 'No output presets found in ~/.local/share/easyeffects/output.',
             })
-          )
-        );
-        eeSection.appendChild(presetChips);
+          );
+        }
       } else {
         eeSection.appendChild(
           el('div', {
             className: 'ytmd-theme-card-desc',
-            textContent: 'No output presets found in ~/.local/share/easyeffects/output.',
+            textContent: 'EasyEffects is only available on Linux with PipeWire. Switch to Built-in Studio Audio above.',
           })
         );
       }
 
-      eeSection.appendChild(
-        makeToggle('Auto-flatten browser EQ when using EasyEffects', config.autoFlattenBrowserEq, (checked) =>
-          saveConfig({ autoFlattenBrowserEq: checked })
-        )
-      );
+      container.appendChild(eeSection);
     }
-
-    container.appendChild(eeSection);
 
     // Sleep Timer
     const timerStatus = audio ? audio.getSleepTimerStatus() : { mode: 'off', label: '' };
@@ -1275,8 +1616,8 @@
     timerSection.appendChild(timerChips);
     container.appendChild(timerSection);
 
-    // Equalizer
-    if (audio) {
+    // Equalizer, Volume Booster & Normalization — shown when Built-in Studio Audio is selected
+    if (audio && activeEngine === 'builtin') {
       const eqSection = el('div', { className: 'ytmd-section' }, [
         el('div', { className: 'ytmd-section-label', textContent: 'Equalizer' }),
       ]);
@@ -1325,36 +1666,38 @@
       container.appendChild(eqSection);
     }
 
-    // Volume Booster
-    const boostVal = el('span', { className: 'ytmd-slider-value', textContent: `${config.volumeBoost}%` });
-    const boostSlider = el('input', {
-      type: 'range',
-      className: 'ytmd-range',
-      min: '50',
-      max: '200',
-      step: '5',
-      onInput: (e) => {
-        const val = Number(e.target.value);
-        boostVal.textContent = `${val}%`;
-        saveConfig({ volumeBoost: val });
-      },
-    });
-    boostSlider.value = String(config.volumeBoost);
+    // Volume Booster & Normalization (Built-in Studio Audio only)
+    if (activeEngine === 'builtin') {
+      const boostVal = el('span', { className: 'ytmd-slider-value', textContent: `${config.volumeBoost}%` });
+      const boostSlider = el('input', {
+        type: 'range',
+        className: 'ytmd-range',
+        min: '50',
+        max: '200',
+        step: '5',
+        onInput: (e) => {
+          const val = Number(e.target.value);
+          boostVal.textContent = `${val}%`;
+          saveConfig({ volumeBoost: val });
+        },
+      });
+      boostSlider.value = String(config.volumeBoost);
 
-    container.appendChild(
-      el('div', { className: 'ytmd-slider-card' }, [
-        el('div', { className: 'ytmd-slider-header' }, [el('span', { textContent: 'Volume Booster' }), boostVal]),
-        boostSlider,
-      ])
-    );
+      container.appendChild(
+        el('div', { className: 'ytmd-slider-card' }, [
+          el('div', { className: 'ytmd-slider-header' }, [el('span', { textContent: 'Volume Booster' }), boostVal]),
+          boostSlider,
+        ])
+      );
 
-    // Built-in Volume Normalization (Web Audio DynamicsCompressorNode)
-    container.appendChild(
-      makeToggle('Volume Normalization (Audio Compressor)', !!config.normalizeAudio, (checked) => {
-        saveConfig({ normalizeAudio: checked });
-        showToast(checked ? 'Volume Normalization: ON' : 'Volume Normalization: OFF');
-      })
-    );
+      // Built-in Volume Normalization (Web Audio DynamicsCompressorNode)
+      container.appendChild(
+        makeToggle('Volume Normalization (Audio Compressor)', !!config.normalizeAudio, (checked) => {
+          saveConfig({ normalizeAudio: checked });
+          showToast(checked ? 'Volume Normalization: ON' : 'Volume Normalization: OFF');
+        })
+      );
+    }
 
     // Playback Speed
     const speedVal = el('span', {
@@ -1492,6 +1835,80 @@
       ),
     ]);
     container.appendChild(controlsPosSection);
+
+    const artistLogoSection = el('div', { className: 'ytmd-section' }, [
+      el('div', { className: 'ytmd-section-label', textContent: 'Artist Name Display' }),
+      el(
+        'div',
+        { className: 'ytmd-chip-row' },
+        [
+          { id: 'logo', label: 'Band Logo' },
+          { id: 'logo-text', label: 'Logo + Text' },
+          { id: 'text', label: 'Default Text' },
+        ].map((opt) =>
+          el('button', {
+            className: `ytmd-chip${getArtistLogoMode() === opt.id ? ' active' : ''}`,
+            textContent: opt.label,
+            onClick: () => {
+              saveConfig({ artistLogoMode: opt.id });
+              applyArtistBannerLogo();
+              updateNowPlayingPanel();
+              updateAmbientOverlay();
+              showToast(`Artist Display: ${opt.label}`);
+              rerender();
+            },
+          })
+        )
+      ),
+    ]);
+    container.appendChild(artistLogoSection);
+
+    const progColorOptions = [
+      { id: 'aurora', label: 'Horizon Aurora' },
+      { id: 'accent', label: 'Theme Accent' },
+      { id: 'emerald', label: 'Emerald' },
+      { id: 'violet', label: 'Violet' },
+      { id: 'rose', label: 'Rose' },
+      { id: 'amber', label: 'Amber' },
+      { id: 'custom', label: 'Custom' },
+    ];
+    const progSection = el('div', { className: 'ytmd-section' }, [
+      el('div', { className: 'ytmd-section-label', textContent: 'Progress Bar Color' }),
+      el(
+        'div',
+        { className: 'ytmd-chip-row' },
+        progColorOptions.map((opt) =>
+          el('button', {
+            className: `ytmd-chip${(config.progressBarStyle || 'aurora') === opt.id ? ' active' : ''}`,
+            textContent: opt.label,
+            onClick: () => {
+              saveConfig({ progressBarStyle: opt.id });
+              applyProgressBarStyle();
+              showToast(`Progress Bar: ${opt.label}`);
+              rerender();
+            },
+          })
+        )
+      ),
+    ]);
+    if (config.progressBarStyle === 'custom') {
+      const progPicker = el('input', {
+        type: 'color',
+        className: 'ytmd-color-input',
+        value: config.progressBarCustomColor || '#38bdf8',
+        onInput: (e) => {
+          saveConfig({ progressBarCustomColor: e.target.value });
+          applyProgressBarStyle();
+        },
+      });
+      progSection.appendChild(
+        el('div', { className: 'ytmd-toggle-row' }, [
+          el('span', { textContent: 'Custom Progress Bar Color' }),
+          progPicker,
+        ])
+      );
+    }
+    container.appendChild(progSection);
     container.appendChild(toggles);
 
     // Custom Accent Color Picker
@@ -1759,6 +2176,10 @@
 
     const shortcutSection = el('div', { className: 'ytmd-section' }, [
       el('div', { className: 'ytmd-section-label', textContent: 'Keyboard Shortcuts' }),
+      makeToggle('Disable Browser Shortcuts (Ctrl+D/S/P/H/J/U/F)', config.blockBrowserShortcuts !== false, (checked) => {
+        saveConfig({ blockBrowserShortcuts: checked });
+        showToast(checked ? 'Browser shortcuts blocked' : 'Browser shortcuts enabled');
+      }),
       makeToggle('Enable Custom Shortcuts', config.shortcutsEnabled, (checked) =>
         saveConfig({ shortcutsEnabled: checked })
       ),
@@ -2032,6 +2453,25 @@
     return `${s}s`;
   }
 
+  const attemptedArtistAvatars = new Set();
+
+  async function ensureArtistAvatar(artistName, onLoaded) {
+    const ar = listeningStats.artists?.[artistName];
+    if (!ar || ar.avatarUrl || attemptedArtistAvatars.has(artistName)) return;
+    attemptedArtistAvatars.add(artistName);
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: 'easyEffects',
+        payload: { action: 'fetchArtistAvatar', artist: artistName },
+      });
+      if (res?.ok && res.avatarUrl) {
+        ar.avatarUrl = res.avatarUrl;
+        saveStats();
+        if (typeof onLoaded === 'function') onLoaded();
+      }
+    } catch {}
+  }
+
   function renderStatsTab(container, rerender) {
     const tracksArr = Object.values(listeningStats.tracks || {});
     const artistsArr = Object.values(listeningStats.artists || {});
@@ -2106,13 +2546,44 @@
           ? [el('div', { className: 'ytmd-theme-card-desc', textContent: 'Your top artists will appear here automatically.' })]
           : topArtists.map((ar) => {
               const pct = Math.max(6, Math.round(((ar.seconds || 0) / maxArtistSec) * 100));
+              const imgUrl = ar.avatarUrl || ar.artworkUrl || '';
+              if (!ar.avatarUrl) {
+                ensureArtistAvatar(ar.name, () => {
+                  if (activeTab === 'stats') rerender();
+                });
+              }
               return el('div', { className: 'ytmd-stat-row' }, [
-                el('div', { className: 'ytmd-stat-row-top', style: { justifyContent: 'space-between' } }, [
-                  el('span', { textContent: ar.name, style: { fontSize: '12.5px', fontWeight: '700' } }),
-                  el('span', {
-                    textContent: `${ar.plays || 0} plays · ${formatDurationHours(ar.seconds)}`,
-                    style: { fontSize: '11px', color: '#94a3b8' },
-                  }),
+                el('div', { className: 'ytmd-stat-row-top' }, [
+                  imgUrl
+                    ? el('img', {
+                        className: 'ytmd-stat-thumb',
+                        src: imgUrl,
+                        alt: ar.name,
+                        style: { borderRadius: '50%' },
+                      })
+                    : el('div', {
+                        className: 'ytmd-stat-thumb',
+                        textContent: (ar.name || '?').slice(0, 1).toUpperCase(),
+                        style: {
+                          borderRadius: '50%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontWeight: '800',
+                          fontSize: '13px',
+                          color: '#38bdf8',
+                        },
+                      }),
+                  el('div', { style: { flex: '1', minWidth: '0' } }, [
+                    el('div', {
+                      textContent: ar.name,
+                      style: { fontSize: '12.5px', fontWeight: '700', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+                    }),
+                    el('div', {
+                      textContent: `${ar.plays || 0} plays · ${formatDurationHours(ar.seconds)}`,
+                      style: { fontSize: '11px', color: '#94a3b8' },
+                    }),
+                  ]),
                 ]),
                 el('div', { className: 'ytmd-stat-bar-track' }, [
                   el('div', { className: 'ytmd-stat-bar-fill', style: { width: `${pct}%` } }),
@@ -2121,6 +2592,52 @@
             })),
       ])
     );
+
+    const exportStatsOnly = () => {
+      const payload = {
+        app: 'Horizon YT Music',
+        type: 'stats',
+        version: chrome.runtime.getManifest().version || '2.5.0',
+        exportedAt: new Date().toISOString(),
+        stats: listeningStats,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `horizon-yt-music-stats-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Exported listening stats (.json)');
+    };
+
+    const importStatsInput = el('input', {
+      type: 'file',
+      accept: '.json,application/json',
+      style: { display: 'none' },
+      onChange: async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const src = parsed?.stats && typeof parsed.stats === 'object' ? parsed.stats : parsed;
+          if (!src || typeof src !== 'object' || (typeof src.totalSeconds !== 'number' && typeof src.tracks !== 'object')) {
+            throw new Error('Not a valid stats backup');
+          }
+          listeningStats = { ...DEFAULT_STATS(), ...src };
+          saveStats();
+          showToast('Listening stats imported!');
+          rerender();
+        } catch (err) {
+          showToast(`Import failed: ${err.message || 'Invalid JSON'}`);
+        } finally {
+          importStatsInput.value = '';
+        }
+      },
+    });
 
     const resetStatsBtn = el('button', {
       className: 'ytmd-chip',
@@ -2146,10 +2663,24 @@
     });
     container.appendChild(
       el('div', { className: 'ytmd-section' }, [
+        el('div', { className: 'ytmd-section-label', textContent: 'Stats Backup (Stats Only)' }),
+        el('div', { className: 'ytmd-chip-row' }, [
+          el('button', {
+            className: 'ytmd-chip',
+            textContent: '⬇ Export Stats (.json)',
+            onClick: exportStatsOnly,
+          }),
+          el('button', {
+            className: 'ytmd-chip',
+            textContent: '⬆ Import Stats (.json)',
+            onClick: () => importStatsInput.click(),
+          }),
+        ]),
         el('div', {
           className: 'ytmd-theme-card-desc',
-          textContent: '100% private & stored locally. Exported automatically with Studio Settings (.json).',
+          textContent: '100% private & stored locally. Import/export stats without changing your themes or desktop settings.',
         }),
+        importStatsInput,
         resetStatsBtn,
       ])
     );
@@ -2248,6 +2779,14 @@
         run: () => {
           chrome.runtime.sendMessage({ type: 'easyEffects', payload: { action: 'openMiniPlayer' } });
           showToast('Opened Floating Mini Player');
+        },
+      },
+      {
+        label: 'Open Pop-out Synced Lyrics Window (Alt+Y)',
+        cat: 'Lyrics',
+        run: () => {
+          chrome.runtime.sendMessage({ type: 'easyEffects', payload: { action: 'openLyricsWindow' } });
+          showToast('Opened Pop-out Synced Lyrics');
         },
       },
       {
@@ -2363,7 +2902,7 @@
         },
       },
       {
-        label: 'Export Studio Settings (.json)',
+        label: 'Export Studio Settings & Stats (.json)',
         cat: 'Backup',
         run: () => {
           const payload = {
@@ -2371,6 +2910,7 @@
             version: chrome.runtime.getManifest().version || '2.5.0',
             exportedAt: new Date().toISOString(),
             config,
+            stats: listeningStats,
           };
           const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
           const url = URL.createObjectURL(blob);
@@ -2381,7 +2921,30 @@
           a.click();
           a.remove();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
-          showToast('Exported Studio settings (.json)');
+          showToast('Exported Studio settings & stats (.json)');
+        },
+      },
+      {
+        label: 'Export Listening Stats Only (.json)',
+        cat: 'Backup',
+        run: () => {
+          const payload = {
+            app: 'Horizon YT Music',
+            type: 'stats',
+            version: chrome.runtime.getManifest().version || '2.5.0',
+            exportedAt: new Date().toISOString(),
+            stats: listeningStats,
+          };
+          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `horizon-yt-music-stats-${new Date().toISOString().slice(0, 10)}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          showToast('Exported listening stats (.json)');
         },
       },
     ];
@@ -2540,6 +3103,34 @@
   }
 
   function bindShortcuts(drawer, backdrop) {
+    // Capture-phase blocker for Chromium browser shortcuts so Horizon feels like a native app
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (config.blockBrowserShortcuts === false) return;
+        if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+        const k = e.key.toLowerCase();
+        // Redirect Ctrl+F to YouTube Music's own Search bar
+        if (k === 'f' && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          const searchInput = document.querySelector('ytmusic-search-box input');
+          if (searchInput) {
+            searchInput.click();
+            searchInput.focus();
+          }
+          return;
+        }
+        // Block common Chromium browser shortcuts (keep Copy/Paste/Undo/SelectAll, Ctrl+K, Ctrl+R)
+        const blocked = new Set(['t', 'n', 'w', 'h', 'j', 'd', 's', 'p', 'u', 'o', 'l', 'g', 'e']);
+        if (blocked.has(k)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      true
+    );
+
     window.addEventListener('keydown', (e) => {
       // Command Palette: Ctrl+K / Cmd+K
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
@@ -2579,6 +3170,10 @@
         e.preventDefault();
         chrome.runtime.sendMessage({ type: 'easyEffects', payload: { action: 'openMiniPlayer' } });
         showToast('Opened Floating Mini Player');
+      } else if (key === 'y') {
+        e.preventDefault();
+        chrome.runtime.sendMessage({ type: 'easyEffects', payload: { action: 'openLyricsWindow' } });
+        showToast('Opened Pop-out Synced Lyrics');
       } else if (key === 'h') {
         e.preventDefault();
         chrome.runtime.sendMessage({ type: 'easyEffects', payload: { action: 'minimizeWindow' } });
@@ -2703,6 +3298,14 @@
           onClick: () => {
             chrome.runtime.sendMessage({ type: 'easyEffects', payload: { action: 'openMiniPlayer' } });
             showToast('Opened Floating Mini Player');
+          },
+        }),
+        el('button', {
+          className: 'ytmd-chip',
+          textContent: '⧉ Lyrics',
+          onClick: () => {
+            chrome.runtime.sendMessage({ type: 'easyEffects', payload: { action: 'openLyricsWindow' } });
+            showToast('Opened Pop-out Synced Lyrics');
           },
         }),
         el('button', {
@@ -2879,7 +3482,10 @@
     document.documentElement.appendChild(backdrop);
     document.documentElement.appendChild(cmdBackdrop);
     updateNowPlayingPanel();
-    setInterval(highlightActiveLyricLine, 250);
+    setInterval(() => {
+      highlightActiveLyricLine();
+      applyProgressBarStyle();
+    }, 250);
 
     if (window.YTM_AUDIO) {
       window.YTM_AUDIO.onSleepTimerChange((status) => {

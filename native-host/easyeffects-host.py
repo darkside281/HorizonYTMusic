@@ -257,6 +257,68 @@ def handle_message(msg: dict) -> dict:
         except OSError as err:
             return {"ok": False, "error": str(err)}
 
+    if action == "openLyricsWindow":
+        try:
+            write_profile_file("lyrics-popout-trigger", "1")
+            return {"ok": True}
+        except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "saveLyricsCache":
+        try:
+            payload = {
+                "title": str(msg.get("title") or ""),
+                "artist": str(msg.get("artist") or ""),
+                "lines": msg.get("lines") if isinstance(msg.get("lines"), list) else [],
+                "plain": str(msg.get("plain") or ""),
+                "instrumental": bool(msg.get("instrumental")),
+                "updated_at": time.time(),
+            }
+            write_profile_file("current-lyrics.json", json.dumps(payload))
+            return {"ok": True}
+        except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "fetchArtistLogo":
+        artist = str(msg.get("artist") or "").strip()
+        if not artist:
+            return {"ok": False, "error": "Missing artist"}
+        clean_artist = re.split(r"\s*(?:•|·|&|,|\band\b|\bfeat\.?|\bft\.?)\s*", artist, flags=re.IGNORECASE)[0].strip()
+        clean_artist = re.sub(r"\s*-\s*Topic$", "", clean_artist, flags=re.IGNORECASE).strip()
+        try:
+            url = "https://www.theaudiodb.com/api/v1/json/123/search.php?" + urllib.parse.urlencode({"s": clean_artist or artist})
+            req = urllib.request.Request(url, headers={"User-Agent": "Horizon-YT-Music/2.5.1"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            artists = data.get("artists") or []
+            if artists:
+                logo = artists[0].get("strArtistLogo") or ""
+                if logo:
+                    return {"ok": True, "logoUrl": logo}
+            return {"ok": False, "error": "Not found"}
+        except Exception as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "fetchArtistAvatar":
+        artist = str(msg.get("artist") or "").strip()
+        if not artist:
+            return {"ok": False, "error": "Missing artist"}
+        clean_artist = re.split(r"\s*[•·,&]\s*", artist)[0].strip()
+        clean_artist = re.sub(r"\s*-\s*Topic$", "", clean_artist, flags=re.IGNORECASE).strip()
+        try:
+            url = "https://api.deezer.com/search/artist?" + urllib.parse.urlencode({"q": clean_artist or artist, "limit": 1})
+            req = urllib.request.Request(url, headers={"User-Agent": "Horizon-YT-Music/2.5.1"})
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            items = data.get("data") or []
+            if items:
+                pic = items[0].get("picture_medium") or items[0].get("picture") or ""
+                if pic:
+                    return {"ok": True, "avatarUrl": pic}
+            return {"ok": False, "error": "Not found"}
+        except Exception as err:
+            return {"ok": False, "error": str(err)}
+
     if action == "fetchLyrics":
         track = str(msg.get("title") or "").strip()
         artist = str(msg.get("artist") or "").strip()
