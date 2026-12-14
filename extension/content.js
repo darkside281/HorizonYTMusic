@@ -2613,29 +2613,89 @@
       showToast('Exported listening stats (.json)');
     };
 
+    const mergeStatsFromObj = (src) => {
+      const merged = {
+        totalSeconds: (listeningStats.totalSeconds || 0) + (Number(src.totalSeconds) || 0),
+        totalPlays: (listeningStats.totalPlays || 0) + (Number(src.totalPlays) || 0),
+        since:
+          listeningStats.since && src.since
+            ? listeningStats.since < src.since
+              ? listeningStats.since
+              : src.since
+            : listeningStats.since || src.since || new Date().toISOString().slice(0, 10),
+        tracks: { ...(listeningStats.tracks || {}) },
+        artists: { ...(listeningStats.artists || {}) },
+      };
+
+      for (const [k, tr] of Object.entries(src.tracks || {})) {
+        if (!tr || typeof tr !== 'object') continue;
+        if (!merged.tracks[k]) {
+          merged.tracks[k] = { ...tr };
+        } else {
+          const cur = merged.tracks[k];
+          merged.tracks[k] = {
+            ...cur,
+            plays: (cur.plays || 0) + (tr.plays || 0),
+            seconds: (cur.seconds || 0) + (tr.seconds || 0),
+            artworkUrl: cur.artworkUrl || tr.artworkUrl || '',
+            lastPlayed: Math.max(cur.lastPlayed || 0, tr.lastPlayed || 0),
+          };
+        }
+      }
+
+      for (const [k, ar] of Object.entries(src.artists || {})) {
+        if (!ar || typeof ar !== 'object') continue;
+        if (!merged.artists[k]) {
+          merged.artists[k] = { ...ar };
+        } else {
+          const cur = merged.artists[k];
+          merged.artists[k] = {
+            ...cur,
+            plays: (cur.plays || 0) + (ar.plays || 0),
+            seconds: (cur.seconds || 0) + (ar.seconds || 0),
+            artworkUrl: cur.artworkUrl || ar.artworkUrl || '',
+            avatarUrl: cur.avatarUrl || ar.avatarUrl || '',
+          };
+        }
+      }
+      return merged;
+    };
+
+    const handleStatsFile = async (file, mode) => {
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const src = parsed?.stats && typeof parsed.stats === 'object' ? parsed.stats : parsed;
+        if (!src || typeof src !== 'object' || (typeof src.totalSeconds !== 'number' && typeof src.tracks !== 'object')) {
+          throw new Error('Not a valid stats backup');
+        }
+        listeningStats = mode === 'merge' ? mergeStatsFromObj(src) : { ...DEFAULT_STATS(), ...src };
+        saveStats();
+        showToast(mode === 'merge' ? 'Stats merged from backup!' : 'Listening stats replaced!');
+        rerender();
+      } catch (err) {
+        showToast(`Import failed: ${err.message || 'Invalid JSON'}`);
+      }
+    };
+
     const importStatsInput = el('input', {
       type: 'file',
       accept: '.json,application/json',
       style: { display: 'none' },
       onChange: async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        try {
-          const text = await file.text();
-          const parsed = JSON.parse(text);
-          const src = parsed?.stats && typeof parsed.stats === 'object' ? parsed.stats : parsed;
-          if (!src || typeof src !== 'object' || (typeof src.totalSeconds !== 'number' && typeof src.tracks !== 'object')) {
-            throw new Error('Not a valid stats backup');
-          }
-          listeningStats = { ...DEFAULT_STATS(), ...src };
-          saveStats();
-          showToast('Listening stats imported!');
-          rerender();
-        } catch (err) {
-          showToast(`Import failed: ${err.message || 'Invalid JSON'}`);
-        } finally {
-          importStatsInput.value = '';
-        }
+        await handleStatsFile(e.target.files?.[0], 'replace');
+        importStatsInput.value = '';
+      },
+    });
+
+    const mergeStatsInput = el('input', {
+      type: 'file',
+      accept: '.json,application/json',
+      style: { display: 'none' },
+      onChange: async (e) => {
+        await handleStatsFile(e.target.files?.[0], 'merge');
+        mergeStatsInput.value = '';
       },
     });
 
@@ -2663,7 +2723,7 @@
     });
     container.appendChild(
       el('div', { className: 'ytmd-section' }, [
-        el('div', { className: 'ytmd-section-label', textContent: 'Stats Backup (Stats Only)' }),
+        el('div', { className: 'ytmd-section-label', textContent: 'Stats Backup & Multi-PC Merge' }),
         el('div', { className: 'ytmd-chip-row' }, [
           el('button', {
             className: 'ytmd-chip',
@@ -2672,15 +2732,23 @@
           }),
           el('button', {
             className: 'ytmd-chip',
-            textContent: '⬆ Import Stats (.json)',
+            textContent: '⊕ Merge Stats (.json)',
+            title: 'Combine stats from another PC into your current stats',
+            onClick: () => mergeStatsInput.click(),
+          }),
+          el('button', {
+            className: 'ytmd-chip',
+            textContent: '⬆ Replace Stats (.json)',
+            title: 'Overwrite current stats with a backup file',
             onClick: () => importStatsInput.click(),
           }),
         ]),
         el('div', {
           className: 'ytmd-theme-card-desc',
-          textContent: '100% private & stored locally. Import/export stats without changing your themes or desktop settings.',
+          textContent: '100% private & stored locally. Use Merge to combine listening history across Linux & Windows without overwriting themes.',
         }),
         importStatsInput,
+        mergeStatsInput,
         resetStatsBtn,
       ])
     );
