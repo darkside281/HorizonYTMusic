@@ -40,6 +40,33 @@
       gap: 6px;
     }
 
+    #ytmd-fab-group.docked {
+      position: static !important;
+      right: auto !important;
+      bottom: auto !important;
+      z-index: auto !important;
+      margin-right: 10px;
+      flex-shrink: 0;
+    }
+
+    #ytmd-fab-group.docked #ytmd-hide-fab,
+    #ytmd-fab-group.docked #ytmd-panel-fab,
+    #ytmd-fab-group.docked #ytmd-theme-fab {
+      height: 32px;
+      box-shadow: none;
+      opacity: 0.92;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    #ytmd-fab-group.docked #ytmd-hide-fab:hover,
+    #ytmd-fab-group.docked #ytmd-panel-fab:hover,
+    #ytmd-fab-group.docked #ytmd-theme-fab:hover {
+      background: rgba(255, 255, 255, 0.16);
+      border-color: var(--ytmd-accent);
+      transform: none;
+    }
+
     #ytmd-hide-fab,
     #ytmd-panel-fab,
     #ytmd-theme-fab {
@@ -764,6 +791,254 @@
       display: block;
     }
 
+    #ytmd-ambient-overlay.open ~ #ytmd-fab-group {
+      display: none !important;
+    }
+
+    .ytmd-ambient-spectrum {
+      width: 100%;
+      max-width: 340px;
+      height: 44px;
+      margin-top: 10px;
+      display: block;
+      opacity: 0.92;
+    }
+
+    /* Private Wrapped Stats Tab */
+    .ytmd-stats-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .ytmd-stat-card {
+      padding: 10px 10px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .ytmd-stat-value {
+      font-size: 16px;
+      font-weight: 800;
+      background: linear-gradient(90deg, #2dd4bf, #38bdf8, #a855f7);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .ytmd-stat-label {
+      font-size: 10.5px;
+      color: #94a3b8;
+      font-weight: 600;
+    }
+
+    .ytmd-stat-row {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+    }
+
+    .ytmd-stat-row-top {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .ytmd-stat-thumb {
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      object-fit: cover;
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .ytmd-stat-bar-track {
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .ytmd-stat-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2dd4bf, #38bdf8, #a855f7);
+    }
+
+    /* Live Synced Lyrics (LRCLIB) */
+    .ytmd-sync-line {
+      padding: 6px 10px;
+      border-radius: 10px;
+      color: rgba(248, 250, 252, 0.42);
+      cursor: pointer;
+      transition: color 0.22s ease, transform 0.22s ease, background 0.22s ease;
+      line-height: 1.45;
+      white-space: normal;
+    }
+
+    .ytmd-sync-line:hover {
+      color: rgba(248, 250, 252, 0.8);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .ytmd-sync-line.past {
+      color: rgba(248, 250, 252, 0.56);
+    }
+
+    .ytmd-sync-line.active {
+      color: #ffffff;
+      font-weight: 700;
+      transform: scale(1.03);
+      transform-origin: left center;
+      background: linear-gradient(90deg, rgba(45, 212, 191, 0.16), rgba(56, 189, 248, 0.12), transparent);
+      text-shadow: 0 0 18px rgba(56, 189, 248, 0.45);
+    }
+
+    .ytmd-np-lyrics-box {
+      max-height: 210px;
+      overflow-y: auto;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: rgba(248, 250, 252, 0.65);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-right: 4px;
+    }
+
+    .ytmd-np-lyrics-box .ytmd-sync-line {
+      padding: 4px 8px;
+      font-size: 12.5px;
+    }
+
+    .ytmd-np-lyrics-box .ytmd-sync-line.active {
+      font-size: 13px;
+    }
+
+    .ytmd-lyrics-badge {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #2dd4bf;
+      background: rgba(45, 212, 191, 0.14);
+      border: 1px solid rgba(45, 212, 191, 0.28);
+      border-radius: 999px;
+      padding: 2px 7px;
+      margin-left: auto;
+    }
+
+    /* Command Palette (Ctrl+K) */
+    #ytmd-cmd-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100001;
+      background: rgba(4, 7, 18, 0.62);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 12vh;
+      font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+    }
+
+    #ytmd-cmd-backdrop.open {
+      display: flex;
+    }
+
+    #ytmd-cmd-modal {
+      width: min(560px, 92vw);
+      max-height: 70vh;
+      display: flex;
+      flex-direction: column;
+      background: rgba(15, 23, 42, 0.94);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 18px;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(56, 189, 248, 0.16);
+      overflow: hidden;
+    }
+
+    #ytmd-cmd-input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 16px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+    }
+
+    #ytmd-cmd-input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: #f8fafc;
+      font-size: 15px;
+      font-weight: 500;
+    }
+
+    #ytmd-cmd-input::placeholder {
+      color: rgba(148, 163, 184, 0.72);
+    }
+
+    #ytmd-cmd-list {
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .ytmd-cmd-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #e2e8f0;
+      font-size: 13.5px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .ytmd-cmd-item:hover,
+    .ytmd-cmd-item.selected {
+      background: linear-gradient(90deg, rgba(45, 212, 191, 0.16), rgba(56, 189, 248, 0.16));
+      border-color: rgba(56, 189, 248, 0.34);
+      color: #ffffff;
+    }
+
+    .ytmd-cmd-cat {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #94a3b8;
+      background: rgba(255, 255, 255, 0.07);
+      padding: 2px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .ytmd-cmd-hint {
+      display: flex;
+      justify-content: space-between;
+      padding: 8px 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.07);
+      font-size: 11px;
+      color: #94a3b8;
+    }
+
     /* Toast Feedback */
     #ytmd-toast {
       position: fixed;
@@ -1259,8 +1534,8 @@
         color: #000000 !important;
       }
 
-      /* Keep the Studio & Panel pills cleanly positioned in bottom-right */
-      #ytmd-fab-group {
+      /* Keep floating Studio pills cleanly positioned when not docked */
+      #ytmd-fab-group:not(.docked) {
         bottom: 92px !important;
         right: 20px !important;
       }

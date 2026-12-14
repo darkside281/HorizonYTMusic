@@ -23,9 +23,10 @@
   - **Minimalist OLED Black**, **Catppuccin Mocha**, **Emerald Dark**, and **YouTube Music Default**.
 - **Switchable Window Layouts** (**Studio → Visuals**):
   - **Spotify 3-Pane** — rounded floating panels with a live right **Now Playing** sidebar (one-click toggle via **`◫`** or `Alt + P`), centered search bar, and Spotify-style bottom player bar.
-  - **Ambient / Second-Monitor Mode** (`Alt + A`) — distraction-free fullscreen cover art, aurora progress bar, controls, and side-by-side lyrics.
-  - **Zen / Minimal** (`Alt + Z`) & **Default**.
-  - **UI & Font Scale** slider (`75%–130%`), custom accent color picker, glass blur & glow sliders, and Enhanced Lyrics view.
+  - **Ambient / Second-Monitor Mode** (`Alt + A`) — distraction-free fullscreen cover art with **Beat-Reactive Glow & Mirrored Aurora Spectrum**, progress bar, controls, and side-by-side synced lyrics.
+  - **Zen / Minimal** (`Alt + Z`) & **Default**, plus dockable Studio controls (**Top Header Bar**, **Bottom Player Bar**, or **Floating**).
+  - **UI & Font Scale** slider (`75%–130%`), custom accent color picker, glass blur & glow sliders, **Live Synced Lyrics (LRCLIB)** with click-to-seek in Ambient Mode & Spotify 3-Pane sidebar, and Enhanced Lyrics view.
+- **Command Palette (`Ctrl + K`), Private Wrapped Stats & Settings Sync** — instant Spotlight-style overlay to switch themes, layouts, EQ/EasyEffects presets, sleep timers, or playback; a 100% local **Stats** tab tracking listening time, top tracks, and top artists; plus one-click **Export / Import Settings (`.json`)** in **Studio → About** to sync setups across Linux & Windows.
 - **Audio Engine & EasyEffects (PipeWire)** (**Studio → Audio**):
   - Auto-detects native or Flatpak **EasyEffects**, lists output presets, switches presets live, and toggles global bypass (with optional auto-flatten of browser EQ).
   - Built-in **5-Band Web Audio Equalizer**, **Volume Booster** (up to 200%), **Playback Speed** (`0.5×–2.0×`), **Live Audio Visualizer**, **Sleep Timer**, and **Auto-dismiss "Still listening?"**.

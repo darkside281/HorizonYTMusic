@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 
@@ -254,6 +255,54 @@ def handle_message(msg: dict) -> dict:
             write_profile_file("popout-trigger", "1")
             return {"ok": True}
         except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "fetchLyrics":
+        track = str(msg.get("title") or "").strip()
+        artist = str(msg.get("artist") or "").strip()
+        duration = float(msg.get("duration") or 0)
+        if not track:
+            return {"ok": False, "error": "Missing track title"}
+        # Clean common YouTube Music artist/title noise
+        clean_artist = re.split(r"\s*[•·]\s*", artist)[0].strip()
+        clean_artist = re.sub(r"\s*-\s*Topic$", "", clean_artist, flags=re.IGNORECASE).strip()
+        clean_track = re.sub(r"\s*[\(\[](?:official\s*(?:music\s*)?video|official\s*audio|lyric\s*video|lyrics|hd|4k|remastered.*?)[\)\]]", "", track, flags=re.IGNORECASE).strip()
+        headers = {"User-Agent": "Horizon-YT-Music/2.5.0 (https://github.com/darkside281/HorizonYTMusic)"}
+        try:
+            params = {"track_name": clean_track or track, "artist_name": clean_artist or artist}
+            if duration > 10:
+                params["duration"] = str(int(round(duration)))
+            url = "https://lrclib.net/api/get?" + urllib.parse.urlencode(params)
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                if data and (data.get("syncedLyrics") or data.get("plainLyrics") or data.get("instrumental")):
+                    return {
+                        "ok": True,
+                        "syncedLyrics": data.get("syncedLyrics") or "",
+                        "plainLyrics": data.get("plainLyrics") or "",
+                        "instrumental": bool(data.get("instrumental")),
+                    }
+            except Exception:
+                pass
+
+            # Fallback to search endpoint
+            q = f"{clean_track or track} {clean_artist}".strip()
+            s_url = "https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": q})
+            req = urllib.request.Request(s_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                items = json.loads(resp.read().decode("utf-8"))
+            if isinstance(items, list) and items:
+                best = next((it for it in items if it.get("syncedLyrics")), items[0])
+                return {
+                    "ok": True,
+                    "syncedLyrics": best.get("syncedLyrics") or "",
+                    "plainLyrics": best.get("plainLyrics") or "",
+                    "instrumental": bool(best.get("instrumental")),
+                }
+            return {"ok": False, "error": "Not found"}
+        except Exception as err:
             return {"ok": False, "error": str(err)}
 
     if action == "checkUpdates":

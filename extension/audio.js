@@ -374,6 +374,29 @@
 
   startStillListeningWatcher();
 
+  function getSpectrumSample() {
+    const video = getVideo();
+    if (!video || video.paused || video.ended) return null;
+    if (!analyser) {
+      if (!ensureAudioGraph() || !analyser) return null;
+    }
+    if (!vizData || vizData.length !== analyser.frequencyBinCount) {
+      vizData = new Uint8Array(analyser.frequencyBinCount);
+    }
+    analyser.getByteFrequencyData(vizData);
+    // Low-end bass energy (first 6 bins) + overall energy
+    let bassSum = 0;
+    const bassBins = Math.min(6, vizData.length);
+    for (let i = 0; i < bassBins; i++) bassSum += vizData[i];
+    const bass = bassBins > 0 ? bassSum / (bassBins * 255) : 0;
+
+    let totalSum = 0;
+    for (let i = 0; i < vizData.length; i++) totalSum += vizData[i];
+    const energy = vizData.length > 0 ? totalSum / (vizData.length * 255) : 0;
+
+    return { bass, energy, bins: vizData };
+  }
+
   window.YTM_AUDIO = {
     EQ_FREQS,
     EQ_LABELS,
@@ -382,5 +405,6 @@
     setSleepTimer,
     getSleepTimerStatus,
     onSleepTimerChange,
+    getSpectrumSample,
   };
 })();

@@ -50,6 +50,62 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === 'fetchLyrics') {
+    (async () => {
+      const title = String(message.title || '').trim();
+      const artist = String(message.artist || '').trim();
+      const duration = Number(message.duration || 0);
+      if (!title) {
+        sendResponse({ ok: false, error: 'Missing title' });
+        return;
+      }
+      // 1. Try native host first (immune to Chromium MV3 host_permission caching)
+      const nativeRes = await queryEasyEffects({ action: 'fetchLyrics', title, artist, duration });
+      if (nativeRes?.ok) {
+        sendResponse(nativeRes);
+        return;
+      }
+      // 2. Fallback to direct fetch
+      try {
+        const cleanArtist = artist.split(/\s*[•·]\s*/)[0].replace(/\s*-\s*Topic$/i, '').trim();
+        const cleanTitle = title.replace(/\s*[\(\[](?:official\s*(?:music\s*)?video|official\s*audio|lyric\s*video|lyrics|hd|4k|remastered.*?)[\)\]]/gi, '').trim() || title;
+        const params = new URLSearchParams({ track_name: cleanTitle, artist_name: cleanArtist || artist });
+        if (duration > 10) params.set('duration', String(Math.round(duration)));
+        let res = await fetch(`https://lrclib.net/api/get?${params.toString()}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data && (data.syncedLyrics || data.plainLyrics || data.instrumental)) {
+            sendResponse({
+              ok: true,
+              syncedLyrics: data.syncedLyrics || '',
+              plainLyrics: data.plainLyrics || '',
+              instrumental: !!data.instrumental,
+            });
+            return;
+          }
+        }
+        const sRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${cleanArtist}`.trim())}`);
+        if (sRes.ok) {
+          const items = await sRes.json();
+          if (Array.isArray(items) && items.length > 0) {
+            const best = items.find((it) => it.syncedLyrics) || items[0];
+            sendResponse({
+              ok: true,
+              syncedLyrics: best.syncedLyrics || '',
+              plainLyrics: best.plainLyrics || '',
+              instrumental: !!best.instrumental,
+            });
+            return;
+          }
+        }
+        sendResponse({ ok: false, error: 'Not found' });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
+
   if (message?.type === 'checkUpdates') {
     (async () => {
       const currentVersion = chrome.runtime.getManifest().version || '2.3.0';
