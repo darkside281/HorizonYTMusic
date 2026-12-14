@@ -935,17 +935,19 @@
     }
 
     .ytmd-sync-line.active {
-      color: #ffffff;
+      color: var(--ytmd-bar-fg, #ffffff);
       font-weight: 700;
-      transform: scale(1.03);
+      transform: scale(1.02);
       transform-origin: left center;
-      background: linear-gradient(90deg, rgba(45, 212, 191, 0.16), rgba(56, 189, 248, 0.12), transparent);
-      text-shadow: 0 0 18px rgba(56, 189, 248, 0.45);
+      background: linear-gradient(90deg, var(--ytmd-accent-soft), transparent);
+      border-left: 2px solid var(--ytmd-accent);
+      text-shadow: 0 0 16px var(--ytmd-accent-soft);
     }
 
     .ytmd-np-lyrics-box {
       max-height: 210px;
       overflow-y: auto;
+      overflow-x: hidden;
       font-size: 12.5px;
       line-height: 1.5;
       color: rgba(248, 250, 252, 0.65);
@@ -969,9 +971,9 @@
       font-weight: 600;
       letter-spacing: 0.04em;
       text-transform: uppercase;
-      color: #2dd4bf;
-      background: rgba(45, 212, 191, 0.14);
-      border: 1px solid rgba(45, 212, 191, 0.28);
+      color: var(--ytmd-accent);
+      background: var(--ytmd-accent-soft);
+      border: 1px solid var(--ytmd-accent);
       border-radius: 999px;
       padding: 2px 7px;
       margin-left: auto;
@@ -1056,8 +1058,8 @@
 
     .ytmd-cmd-item:hover,
     .ytmd-cmd-item.selected {
-      background: linear-gradient(90deg, rgba(45, 212, 191, 0.16), rgba(56, 189, 248, 0.16));
-      border-color: rgba(56, 189, 248, 0.34);
+      background: var(--ytmd-accent-soft);
+      border-color: var(--ytmd-accent);
       color: #ffffff;
     }
 
