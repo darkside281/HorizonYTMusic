@@ -38,6 +38,7 @@ jobs:
             --icon "assets/icon.ico" `
             --paths "tray" `
             --hidden-import "tray" `
+            --hidden-import "lan_sync" `
             --add-data "extension;extension" `
             --add-data "assets;assets" `
             --add-data "tray;tray" `

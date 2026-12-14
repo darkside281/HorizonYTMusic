@@ -791,8 +791,91 @@
       display: block;
     }
 
-    #ytmd-ambient-overlay.open ~ #ytmd-fab-group {
+    #ytmd-ambient-overlay.open ~ #ytmd-fab-group,
+    #ytmd-ambient-overlay.open ~ #ytmd-remote-bar {
       display: none !important;
+    }
+
+    /* Horizon Connect Floating Remote Bar */
+    #ytmd-remote-bar {
+      position: fixed;
+      left: 50%;
+      bottom: 84px;
+      transform: translateX(-50%);
+      z-index: 2147483636;
+      display: none;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 14px;
+      min-width: 360px;
+      max-width: min(640px, 92vw);
+      border-radius: 16px;
+      background: var(--ytmd-panel-bg);
+      border: 1px solid var(--ytmd-accent);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--ytmd-accent-soft);
+      font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--ytmd-bar-fg);
+    }
+
+    #ytmd-remote-bar.visible {
+      display: flex;
+    }
+
+    #ytmd-remote-bar.minimized {
+      min-width: 0;
+      padding: 6px 12px;
+      gap: 8px;
+    }
+
+    .ytmd-rb-art {
+      width: 40px;
+      height: 40px;
+      border-radius: 8px;
+      object-fit: cover;
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .ytmd-rb-meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .ytmd-rb-device {
+      font-size: 10px;
+      font-weight: 750;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ytmd-accent);
+    }
+
+    .ytmd-rb-track {
+      font-size: 12.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ytmd-rb-seek-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 10px;
+      font-family: "JetBrains Mono", monospace;
+      color: var(--ytmd-bar-muted);
+    }
+
+    .ytmd-rb-seek {
+      flex: 1;
+      height: 4px;
+      accent-color: var(--ytmd-accent);
+      cursor: pointer;
     }
 
     .ytmd-ambient-spectrum {

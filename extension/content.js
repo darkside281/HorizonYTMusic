@@ -74,6 +74,12 @@
     artists: {},
   });
   let listeningStats = DEFAULT_STATS();
+  let syncedPeerStats = {};
+  let lanConnectState = null;
+  let lanConnectLoading = false;
+  let lanPeerNowPlaying = {};
+  let remoteBarMinimized = false;
+  let remoteBarDismissedPeer = '';
   let statsLoaded = false;
   let statsCurrentKey = '';
   let statsCurrentTrackSecs = 0;
@@ -93,7 +99,67 @@
   function saveStats() {
     try {
       chrome.storage.local.set({ ytmdStats: listeningStats });
+      chrome.runtime
+        .sendMessage({
+          type: 'easyEffects',
+          payload: { action: 'lanSaveLocalStats', stats: listeningStats },
+        })
+        .then((res) => {
+          if (res?.ok && res.peerStats && typeof res.peerStats === 'object') {
+            syncedPeerStats = res.peerStats;
+          }
+        })
+        .catch(() => {});
     } catch {}
+  }
+
+  function getCombinedStats() {
+    const out = {
+      totalSeconds: listeningStats.totalSeconds || 0,
+      totalPlays: listeningStats.totalPlays || 0,
+      since: listeningStats.since || new Date().toISOString().slice(0, 10),
+      tracks: {},
+      artists: {},
+      deviceCount: 1,
+    };
+
+    const addBucket = (bucket) => {
+      if (!bucket || typeof bucket !== 'object') return;
+      for (const [k, tr] of Object.entries(bucket.tracks || {})) {
+        if (!tr || typeof tr !== 'object') continue;
+        if (!out.tracks[k]) {
+          out.tracks[k] = { ...tr };
+        } else {
+          out.tracks[k].plays = (out.tracks[k].plays || 0) + (tr.plays || 0);
+          out.tracks[k].seconds = (out.tracks[k].seconds || 0) + (tr.seconds || 0);
+          if (!out.tracks[k].artworkUrl && tr.artworkUrl) out.tracks[k].artworkUrl = tr.artworkUrl;
+          out.tracks[k].lastPlayed = Math.max(out.tracks[k].lastPlayed || 0, tr.lastPlayed || 0);
+        }
+      }
+      for (const [k, ar] of Object.entries(bucket.artists || {})) {
+        if (!ar || typeof ar !== 'object') continue;
+        if (!out.artists[k]) {
+          out.artists[k] = { ...ar };
+        } else {
+          out.artists[k].plays = (out.artists[k].plays || 0) + (ar.plays || 0);
+          out.artists[k].seconds = (out.artists[k].seconds || 0) + (ar.seconds || 0);
+          if (!out.artists[k].artworkUrl && ar.artworkUrl) out.artists[k].artworkUrl = ar.artworkUrl;
+          if (!out.artists[k].avatarUrl && ar.avatarUrl) out.artists[k].avatarUrl = ar.avatarUrl;
+        }
+      }
+    };
+
+    addBucket(listeningStats);
+    for (const peer of Object.values(syncedPeerStats || {})) {
+      const ps = peer?.stats;
+      if (!ps || typeof ps !== 'object') continue;
+      out.deviceCount += 1;
+      out.totalSeconds += Number(ps.totalSeconds) || 0;
+      out.totalPlays += Number(ps.totalPlays) || 0;
+      if (ps.since && ps.since < out.since) out.since = ps.since;
+      addBucket(ps);
+    }
+    return out;
   }
 
   function recordListeningTick(info, isPlaying) {
@@ -907,6 +973,314 @@
     }
   }
 
+  function getPeerLivePos(np) {
+    if (!np) return { pos: 0, dur: 0 };
+    const dur = Number(np.duration || 0);
+    let pos = Number(np.position || 0);
+    const updatedAt = Number(np.updated_at || 0);
+    if (np.playing && updatedAt > 0) {
+      const delta = Math.max(0, Math.min(8, Date.now() / 1000 - updatedAt));
+      pos += delta;
+    }
+    if (dur > 0) pos = Math.min(pos, dur);
+    return { pos, dur };
+  }
+
+  async function handoffPeerToThisPC(peer) {
+    const np = lanPeerNowPlaying[peer.deviceId];
+    if (!np?.title) return;
+    const { pos } = getPeerLivePos(np);
+    // 1. Pause remote device if playing
+    if (np.playing) {
+      await chrome.runtime.sendMessage({
+        type: 'easyEffects',
+        payload: { action: 'lanControlPeer', deviceId: peer.deviceId, host: peer.host, port: peer.port, control: 'PlayPause' },
+      });
+    }
+    // 2. If the same track is already loaded on this PC, seek & play immediately
+    const cur = getNowPlayingInfo();
+    const sameTrack =
+      cur.title &&
+      cur.title.toLowerCase().trim() === String(np.title || '').toLowerCase().trim();
+    if (sameTrack) {
+      if (pos > 1) window.dispatchEvent(new CustomEvent('ytmd-seek', { detail: pos }));
+      const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+      if (video && video.paused) {
+        video.play().catch(() => document.querySelector('#play-pause-button')?.click());
+      } else {
+        document.querySelector('#play-pause-button')?.click();
+      }
+      showToast(`Continued "${np.title}" here at ${formatClock(pos)}`);
+    } else {
+      // Save pending handoff so we auto-play the top search result and seek to exact timestamp
+      try {
+        sessionStorage.setItem(
+          'ytmdPendingHandoff',
+          JSON.stringify({ title: np.title, artist: np.artist || '', pos, ts: Date.now(), clicked: false })
+        );
+      } catch {}
+      const q = encodeURIComponent(`${np.title} ${np.artist || ''}`.trim());
+      window.location.href = `https://music.youtube.com/search?q=${q}`;
+      showToast(`Loading "${np.title}" from ${peer.deviceName}…`);
+    }
+  }
+
+  function processPendingHandoff() {
+    let raw = '';
+    try {
+      raw = sessionStorage.getItem('ytmdPendingHandoff') || '';
+    } catch {
+      return;
+    }
+    if (!raw) return;
+    let h = null;
+    try {
+      h = JSON.parse(raw);
+    } catch {
+      sessionStorage.removeItem('ytmdPendingHandoff');
+      return;
+    }
+    if (!h || Date.now() - (h.ts || 0) > 25000) {
+      sessionStorage.removeItem('ytmdPendingHandoff');
+      return;
+    }
+
+    if (!h.clicked) {
+      const playTarget = document.querySelector(
+        'ytmusic-card-shelf-renderer ytmusic-play-button-renderer, ytmusic-card-shelf-renderer .play-button, ytmusic-responsive-list-item-renderer ytmusic-play-button-renderer, ytmusic-shelf-renderer ytmusic-responsive-list-item-renderer ytmusic-thumbnail-renderer'
+      );
+      if (playTarget) {
+        h.clicked = true;
+        h.clickedAt = Date.now();
+        try {
+          sessionStorage.setItem('ytmdPendingHandoff', JSON.stringify(h));
+        } catch {}
+        playTarget.click();
+        showToast(`Playing "${h.title}"…`);
+      }
+      return;
+    }
+
+    // Once clicked, wait for video to start playing and seek to the handed-off timestamp
+    const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+    if (video && !video.paused && video.readyState >= 2) {
+      if (h.pos > 1) {
+        window.dispatchEvent(new CustomEvent('ytmd-seek', { detail: h.pos }));
+        showToast(`Resumed at ${formatClock(h.pos)}`);
+      }
+      sessionStorage.removeItem('ytmdPendingHandoff');
+    } else if (Date.now() - (h.clickedAt || h.ts) > 10000) {
+      sessionStorage.removeItem('ytmdPendingHandoff');
+    }
+  }
+
+  async function handoffThisPCToPeer(peer) {
+    const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+    const { posSec } = getLivePlaybackTime(video);
+    const isPlaying = !!(video && !video.paused && !video.ended);
+    if (isPlaying) {
+      document.querySelector('#play-pause-button')?.click();
+    }
+    if (posSec > 1) {
+      await chrome.runtime.sendMessage({
+        type: 'easyEffects',
+        payload: {
+          action: 'lanControlPeer',
+          deviceId: peer.deviceId,
+          host: peer.host,
+          port: peer.port,
+          control: 'Seek',
+          position: posSec,
+        },
+      });
+    }
+    const peerNp = lanPeerNowPlaying[peer.deviceId];
+    if (!peerNp?.playing) {
+      await chrome.runtime.sendMessage({
+        type: 'easyEffects',
+        payload: {
+          action: 'lanControlPeer',
+          deviceId: peer.deviceId,
+          host: peer.host,
+          port: peer.port,
+          control: 'PlayPause',
+        },
+      });
+    }
+    showToast(`Handed off to ${peer.deviceName} at ${formatClock(posSec)}`);
+  }
+
+  function updateRemoteBarUI() {
+    const bar = document.getElementById('ytmd-remote-bar');
+    if (!bar) return;
+
+    const peers = (lanConnectState?.peers || []).filter((p) => p.paired);
+    // Prefer an actively playing peer, otherwise first paired peer with a track
+    let activePeer = peers.find((p) => lanPeerNowPlaying[p.deviceId]?.playing && lanPeerNowPlaying[p.deviceId]?.title);
+    if (!activePeer) {
+      activePeer = peers.find((p) => lanPeerNowPlaying[p.deviceId]?.title);
+    }
+
+    if (!activePeer || remoteBarDismissedPeer === activePeer.deviceId) {
+      bar.classList.remove('visible');
+      return;
+    }
+
+    const np = lanPeerNowPlaying[activePeer.deviceId];
+    const { pos, dur } = getPeerLivePos(np);
+    bar.classList.add('visible');
+    bar.classList.toggle('minimized', remoteBarMinimized);
+
+    while (bar.firstChild) bar.removeChild(bar.firstChild);
+
+    if (remoteBarMinimized) {
+      bar.appendChild(
+        el('span', {
+          className: 'ytmd-rb-device',
+          textContent: `${np.playing ? '▶' : '⏸'} ${activePeer.deviceName}: ${np.title}`,
+          style: { maxWidth: '240px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', cursor: 'pointer' },
+          onClick: () => {
+            remoteBarMinimized = false;
+            updateRemoteBarUI();
+          },
+        })
+      );
+      bar.appendChild(
+        el('button', {
+          className: 'ytmd-chip',
+          textContent: np.playing ? '⏸' : '▶',
+          onClick: async () => {
+            await chrome.runtime.sendMessage({
+              type: 'easyEffects',
+              payload: { action: 'lanControlPeer', deviceId: activePeer.deviceId, host: activePeer.host, port: activePeer.port, control: 'PlayPause' },
+            });
+            pollPairedLanPeers();
+          },
+        })
+      );
+      bar.appendChild(
+        el('button', {
+          className: 'ytmd-close-btn',
+          textContent: '⤢',
+          title: 'Expand remote bar',
+          onClick: () => {
+            remoteBarMinimized = false;
+            updateRemoteBarUI();
+          },
+        })
+      );
+      return;
+    }
+
+    if (np.art_url) {
+      bar.appendChild(el('img', { className: 'ytmd-rb-art', src: np.art_url, alt: '' }));
+    }
+
+    const seekInput = el('input', {
+      type: 'range',
+      className: 'ytmd-rb-seek',
+      min: '0',
+      max: String(Math.max(1, Math.round(dur))),
+      value: String(Math.round(pos)),
+      onChange: async (e) => {
+        const target = Number(e.target.value) || 0;
+        await chrome.runtime.sendMessage({
+          type: 'easyEffects',
+          payload: { action: 'lanControlPeer', deviceId: activePeer.deviceId, host: activePeer.host, port: activePeer.port, control: 'Seek', position: target },
+        });
+        np.position = target;
+        np.updated_at = Date.now() / 1000;
+        updateRemoteBarUI();
+      },
+    });
+
+    bar.appendChild(
+      el('div', { className: 'ytmd-rb-meta' }, [
+        el('div', {
+          className: 'ytmd-rb-device',
+          textContent: `${np.playing ? 'PLAYING ON' : 'PAUSED ON'} ${activePeer.deviceName}`,
+        }),
+        el('div', {
+          className: 'ytmd-rb-track',
+          textContent: `${np.title}${np.artist ? ` · ${np.artist}` : ''}`,
+        }),
+        el('div', { className: 'ytmd-rb-seek-row' }, [
+          el('span', { textContent: formatClock(pos) }),
+          seekInput,
+          el('span', { textContent: formatClock(dur) }),
+        ]),
+      ])
+    );
+
+    const sendCtrl = async (ctrl) => {
+      await chrome.runtime.sendMessage({
+        type: 'easyEffects',
+        payload: { action: 'lanControlPeer', deviceId: activePeer.deviceId, host: activePeer.host, port: activePeer.port, control: ctrl },
+      });
+      setTimeout(pollPairedLanPeers, 220);
+    };
+
+    bar.appendChild(
+      el('div', { className: 'ytmd-chip-row', style: { flexWrap: 'nowrap' } }, [
+        el('button', { className: 'ytmd-chip', textContent: '⏮', title: 'Previous', onClick: () => sendCtrl('Previous') }),
+        el('button', { className: 'ytmd-chip active', textContent: np.playing ? '⏸' : '▶', title: 'Play / Pause', onClick: () => sendCtrl('PlayPause') }),
+        el('button', { className: 'ytmd-chip', textContent: '⏭', title: 'Next', onClick: () => sendCtrl('Next') }),
+        el('button', {
+          className: 'ytmd-chip',
+          textContent: 'Play Here',
+          title: 'Pause remote device and continue on this PC',
+          onClick: () => handoffPeerToThisPC(activePeer),
+        }),
+        el('button', {
+          className: 'ytmd-close-btn',
+          textContent: '—',
+          title: 'Minimize remote bar',
+          onClick: () => {
+            remoteBarMinimized = true;
+            updateRemoteBarUI();
+          },
+        }),
+        el('button', {
+          className: 'ytmd-close-btn',
+          textContent: '✕',
+          title: 'Hide remote bar for this device',
+          onClick: () => {
+            remoteBarDismissedPeer = activePeer.deviceId;
+            updateRemoteBarUI();
+          },
+        }),
+      ])
+    );
+  }
+
+  async function pollPairedLanPeers() {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'easyEffects', payload: { action: 'lanStatus' } });
+      if (!res?.ok) return;
+      lanConnectState = res;
+      if (!res.enabled) {
+        updateRemoteBarUI();
+        return;
+      }
+      const paired = (res.peers || []).filter((p) => p.paired);
+      for (const p of paired) {
+        try {
+          const st = await chrome.runtime.sendMessage({
+            type: 'easyEffects',
+            payload: { action: 'lanPeerStatus', deviceId: p.deviceId, host: p.host, port: p.port },
+          });
+          if (st?.ok) {
+            lanPeerNowPlaying[p.deviceId] = st.nowPlaying || {};
+            if (st.nowPlaying?.playing && remoteBarDismissedPeer === p.deviceId) {
+              remoteBarDismissedPeer = '';
+            }
+          }
+        } catch {}
+      }
+      updateRemoteBarUI();
+    } catch {}
+  }
+
   function updateNowPlayingPanel() {
     placeStudioControls();
     const panel = document.getElementById('ytmd-now-playing-panel');
@@ -1217,6 +1591,7 @@
       updateAmbientOverlay();
       applyArtistBannerLogo();
       applyProgressBarStyle();
+      processPendingHandoff();
       if (info.title) {
         const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
         const { durSec } = getLivePlaybackTime(v);
@@ -2028,6 +2403,271 @@
   }
 
   function renderDesktopTab(container, rerender) {
+    // Horizon Connect (LAN Wi-Fi Remote Control & Auto Stats Sync)
+    if (!lanConnectState && !lanConnectLoading) {
+      lanConnectLoading = true;
+      chrome.runtime
+        .sendMessage({ type: 'easyEffects', payload: { action: 'lanStatus' } })
+        .then((res) => {
+          lanConnectState = res?.ok ? res : { enabled: false, peers: [] };
+          lanConnectLoading = false;
+          rerender();
+        })
+        .catch(() => {
+          lanConnectLoading = false;
+        });
+    }
+
+    const connectSection = el('div', { className: 'ytmd-section' }, [
+      el('div', { className: 'ytmd-section-label' }, [
+        el('span', { textContent: 'Horizon Connect (Wi-Fi Sync & Remote)' }),
+        el('span', {
+          className: 'ytmd-slider-value',
+          textContent: lanConnectLoading
+            ? 'Scanning…'
+            : lanConnectState?.pin
+            ? `PIN: ${lanConnectState.pin}`
+            : 'Offline',
+        }),
+      ]),
+    ]);
+
+    if (lanConnectState) {
+      connectSection.appendChild(
+        makeToggle('Enable Wi-Fi Discovery & Remote Control', lanConnectState.enabled !== false, async (checked) => {
+          const res = await chrome.runtime.sendMessage({
+            type: 'easyEffects',
+            payload: { action: 'lanSetConfig', enabled: checked },
+          });
+          if (res?.ok) lanConnectState.enabled = res.enabled;
+          showToast(checked ? 'Horizon Connect: ON' : 'Horizon Connect: OFF');
+          rerender();
+        })
+      );
+
+      connectSection.appendChild(
+        el('div', { className: 'ytmd-chip-row' }, [
+          el('button', {
+            className: 'ytmd-chip',
+            textContent: '↻ Scan Wi-Fi',
+            onClick: async () => {
+              lanConnectLoading = true;
+              rerender();
+              const res = await chrome.runtime.sendMessage({ type: 'easyEffects', payload: { action: 'lanStatus' } });
+              if (res?.ok) lanConnectState = res;
+              lanConnectLoading = false;
+              // Refresh status of paired peers
+              for (const p of lanConnectState?.peers || []) {
+                if (p.paired) {
+                  chrome.runtime
+                    .sendMessage({
+                      type: 'easyEffects',
+                      payload: { action: 'lanPeerStatus', deviceId: p.deviceId, host: p.host, port: p.port },
+                    })
+                    .then((st) => {
+                      if (st?.ok) {
+                        lanPeerNowPlaying[p.deviceId] = st.nowPlaying || {};
+                        if (activeTab === 'desktop') rerender();
+                      }
+                    })
+                    .catch(() => {});
+                }
+              }
+              rerender();
+            },
+          }),
+          el('button', {
+            className: 'ytmd-chip',
+            textContent: '↻ New PIN',
+            onClick: async () => {
+              const res = await chrome.runtime.sendMessage({
+                type: 'easyEffects',
+                payload: { action: 'lanSetConfig', regeneratePin: true },
+              });
+              if (res?.ok) {
+                lanConnectState.pin = res.pin;
+                showToast(`New Pairing PIN: ${res.pin}`);
+                rerender();
+              }
+            },
+          }),
+        ])
+      );
+
+      const peers = lanConnectState.peers || [];
+      if (peers.length === 0) {
+        connectSection.appendChild(
+          el('div', {
+            className: 'ytmd-theme-card-desc',
+            textContent: `This device: ${lanConnectState.deviceName || 'Horizon'} (port ${lanConnectState.port || 45872}). Open Horizon on another PC or Android phone on the same Wi-Fi to connect.`,
+          })
+        );
+      } else {
+        for (const peer of peers) {
+          const np = lanPeerNowPlaying[peer.deviceId];
+          const peerCard = el('div', { className: 'ytmd-stat-row', style: { gap: '7px' } }, [
+            el('div', { className: 'ytmd-stat-row-top', style: { justifyContent: 'space-between' } }, [
+              el('span', {
+                textContent: `${peer.deviceName} (${peer.platform || 'device'})`,
+                style: { fontSize: '12.5px', fontWeight: '700' },
+              }),
+              el('span', {
+                className: 'ytmd-cmd-cat',
+                textContent: peer.paired ? 'Paired' : peer.host,
+              }),
+            ]),
+          ]);
+
+          if (!peer.paired) {
+            const pinInput = el('input', {
+              type: 'text',
+              maxlength: '4',
+              placeholder: '4-digit PIN',
+              style: {
+                width: '92px',
+                padding: '5px 8px',
+                borderRadius: '8px',
+                border: '1px solid rgba(255,255,255,0.16)',
+                background: 'rgba(0,0,0,0.35)',
+                color: '#f8fafc',
+                fontSize: '12px',
+              },
+            });
+            peerCard.appendChild(
+              el('div', { className: 'ytmd-chip-row', style: { alignItems: 'center' } }, [
+                pinInput,
+                el('button', {
+                  className: 'ytmd-chip active',
+                  textContent: 'Pair',
+                  onClick: async () => {
+                    const res = await chrome.runtime.sendMessage({
+                      type: 'easyEffects',
+                      payload: {
+                        action: 'lanPairPeer',
+                        deviceId: peer.deviceId,
+                        deviceName: peer.deviceName,
+                        host: peer.host,
+                        port: peer.port,
+                        pin: pinInput.value.trim(),
+                      },
+                    });
+                    if (res?.ok) {
+                      peer.paired = true;
+                      if (res.status?.nowPlaying) lanPeerNowPlaying[peer.deviceId] = res.status.nowPlaying;
+                      showToast(`Paired with ${peer.deviceName}!`);
+                      rerender();
+                    } else {
+                      showToast(res?.error || 'Wrong PIN');
+                    }
+                  },
+                }),
+              ])
+            );
+          } else {
+            if (np?.title) {
+              const { pos, dur } = getPeerLivePos(np);
+              peerCard.appendChild(
+                el('div', {
+                  textContent: `${np.playing ? '▶' : '⏸'} ${np.title} — ${np.artist || ''}`,
+                  style: { fontSize: '11.5px', color: '#cbd5e1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+                })
+              );
+              const peerSeek = el('input', {
+                type: 'range',
+                className: 'ytmd-rb-seek',
+                min: '0',
+                max: String(Math.max(1, Math.round(dur))),
+                value: String(Math.round(pos)),
+                onChange: async (e) => {
+                  const target = Number(e.target.value) || 0;
+                  await chrome.runtime.sendMessage({
+                    type: 'easyEffects',
+                    payload: { action: 'lanControlPeer', deviceId: peer.deviceId, host: peer.host, port: peer.port, control: 'Seek', position: target },
+                  });
+                  np.position = target;
+                  np.updated_at = Date.now() / 1000;
+                  rerender();
+                },
+              });
+              peerCard.appendChild(
+                el('div', { className: 'ytmd-rb-seek-row' }, [
+                  el('span', { textContent: formatClock(pos) }),
+                  peerSeek,
+                  el('span', { textContent: formatClock(dur) }),
+                ])
+              );
+            }
+            const sendCtrl = async (ctrl) => {
+              const res = await chrome.runtime.sendMessage({
+                type: 'easyEffects',
+                payload: { action: 'lanControlPeer', deviceId: peer.deviceId, host: peer.host, port: peer.port, control: ctrl },
+              });
+              showToast(res?.ok ? `${peer.deviceName}: ${ctrl}` : `Control failed: ${res?.error || ''}`);
+              setTimeout(pollPairedLanPeers, 250);
+            };
+            peerCard.appendChild(
+              el('div', { className: 'ytmd-chip-row' }, [
+                el('button', { className: 'ytmd-chip', textContent: '⏮', title: 'Previous', onClick: () => sendCtrl('Previous') }),
+                el('button', { className: 'ytmd-chip', textContent: np?.playing ? '⏸' : '▶', title: 'Play / Pause', onClick: () => sendCtrl('PlayPause') }),
+                el('button', { className: 'ytmd-chip', textContent: '⏭', title: 'Next', onClick: () => sendCtrl('Next') }),
+                el('button', {
+                  className: 'ytmd-chip',
+                  textContent: 'Play Here',
+                  title: 'Pause remote device & continue here',
+                  onClick: () => handoffPeerToThisPC(peer),
+                }),
+                el('button', {
+                  className: 'ytmd-chip',
+                  textContent: `Play on ${peer.deviceName.slice(0, 12)}`,
+                  title: 'Pause here & resume on remote device at current timestamp',
+                  onClick: () => handoffThisPCToPeer(peer),
+                }),
+                el('button', {
+                  className: 'ytmd-chip active',
+                  textContent: '↻ Sync Stats',
+                  onClick: async () => {
+                    const res = await chrome.runtime.sendMessage({
+                      type: 'easyEffects',
+                      payload: {
+                        action: 'lanSyncStats',
+                        deviceId: peer.deviceId,
+                        host: peer.host,
+                        port: peer.port,
+                        stats: listeningStats,
+                      },
+                    });
+                    if (res?.ok && res.peerStats) {
+                      syncedPeerStats = res.peerStats;
+                      showToast(`Synced stats with ${peer.deviceName}!`);
+                    } else {
+                      showToast(`Sync failed: ${res?.error || 'Unreachable'}`);
+                    }
+                  },
+                }),
+                el('button', {
+                  className: 'ytmd-chip',
+                  textContent: 'Unpair',
+                  onClick: async () => {
+                    await chrome.runtime.sendMessage({
+                      type: 'easyEffects',
+                      payload: { action: 'lanUnpairPeer', deviceId: peer.deviceId },
+                    });
+                    peer.paired = false;
+                    delete lanPeerNowPlaying[peer.deviceId];
+                    updateRemoteBarUI();
+                    showToast(`Unpaired ${peer.deviceName}`);
+                    rerender();
+                  },
+                }),
+              ])
+            );
+          }
+          connectSection.appendChild(peerCard);
+        }
+      }
+    }
+    container.appendChild(connectSection);
+
     // System Tray Icon Style selector
     const trayStyles = [
       { id: 'color', label: 'Colour' },
@@ -2473,8 +3113,9 @@
   }
 
   function renderStatsTab(container, rerender) {
-    const tracksArr = Object.values(listeningStats.tracks || {});
-    const artistsArr = Object.values(listeningStats.artists || {});
+    const combined = getCombinedStats();
+    const tracksArr = Object.values(combined.tracks || {});
+    const artistsArr = Object.values(combined.artists || {});
 
     const topTracks = [...tracksArr]
       .sort((a, b) => (b.seconds || 0) - (a.seconds || 0))
@@ -2486,16 +3127,21 @@
     container.appendChild(
       el('div', { className: 'ytmd-section' }, [
         el('div', { className: 'ytmd-section-label' }, [
-          el('span', { textContent: 'Private Wrapped (Local Only)' }),
-          el('span', { className: 'ytmd-slider-value', textContent: `Since ${listeningStats.since || 'today'}` }),
+          el('span', {
+            textContent:
+              combined.deviceCount > 1
+                ? `Private Wrapped (${combined.deviceCount} Devices Synced)`
+                : 'Private Wrapped (Local Only)',
+          }),
+          el('span', { className: 'ytmd-slider-value', textContent: `Since ${combined.since || 'today'}` }),
         ]),
         el('div', { className: 'ytmd-stats-grid' }, [
           el('div', { className: 'ytmd-stat-card' }, [
-            el('div', { className: 'ytmd-stat-value', textContent: formatDurationHours(listeningStats.totalSeconds) }),
+            el('div', { className: 'ytmd-stat-value', textContent: formatDurationHours(combined.totalSeconds) }),
             el('div', { className: 'ytmd-stat-label', textContent: 'Listening Time' }),
           ]),
           el('div', { className: 'ytmd-stat-card' }, [
-            el('div', { className: 'ytmd-stat-value', textContent: String(listeningStats.totalPlays || 0) }),
+            el('div', { className: 'ytmd-stat-value', textContent: String(combined.totalPlays || 0) }),
             el('div', { className: 'ytmd-stat-label', textContent: 'Tracks Played' }),
           ]),
           el('div', { className: 'ytmd-stat-card' }, [
@@ -2883,6 +3529,16 @@
           const next = config.layoutMode !== 'zen';
           saveConfig({ layoutMode: next ? 'zen' : 'default', zenMode: next });
           showToast(`Zen Mode: ${next ? 'ON' : 'OFF'}`);
+        },
+      },
+      {
+        label: 'Open Horizon Connect (Wi-Fi Devices & Sync)',
+        cat: 'Connect',
+        run: () => {
+          activeTab = 'desktop';
+          lanConnectState = null;
+          renderDrawer(drawer, backdrop);
+          backdrop.classList.add('open');
         },
       },
       {
@@ -3544,9 +4200,12 @@
       ]
     );
 
+    const remoteBar = el('div', { id: 'ytmd-remote-bar' });
+
     document.documentElement.appendChild(ambientOverlay);
     document.documentElement.appendChild(npPanel);
     document.documentElement.appendChild(fabGroup);
+    document.documentElement.appendChild(remoteBar);
     document.documentElement.appendChild(backdrop);
     document.documentElement.appendChild(cmdBackdrop);
     updateNowPlayingPanel();
@@ -3554,6 +4213,8 @@
       highlightActiveLyricLine();
       applyProgressBarStyle();
     }, 250);
+    setInterval(pollPairedLanPeers, 3500);
+    setTimeout(pollPairedLanPeers, 1500);
 
     if (window.YTM_AUDIO) {
       window.YTM_AUDIO.onSleepTimerChange((status) => {

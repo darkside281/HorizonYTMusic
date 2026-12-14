@@ -2,7 +2,9 @@
 import json
 import os
 import re
+import secrets
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -174,6 +176,69 @@ def get_status() -> dict:
         "activePreset": active_preset,
         "bypassed": bypassed,
     }
+
+
+def _read_profile_json(filename: str, default):
+    path = os.path.join(get_profile_dir(), filename)
+    if not os.path.exists(path):
+        return default
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _write_profile_json(filename: str, data) -> None:
+    profile_dir = get_profile_dir()
+    os.makedirs(profile_dir, exist_ok=True)
+    path = os.path.join(profile_dir, filename)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+
+def _load_connect_cfg() -> dict:
+    cfg = _read_profile_json("connect-config.json", {})
+    if not isinstance(cfg, dict):
+        cfg = {}
+    changed = False
+    if not cfg.get("deviceId"):
+        cfg["deviceId"] = secrets.token_hex(8)
+        changed = True
+    if not cfg.get("deviceName"):
+        cfg["deviceName"] = socket.gethostname() or "Horizon Desktop"
+        changed = True
+    if not cfg.get("pin") or len(str(cfg.get("pin"))) != 4:
+        cfg["pin"] = f"{secrets.randbelow(9000) + 1000}"
+        changed = True
+    if "enabled" not in cfg:
+        cfg["enabled"] = True
+        changed = True
+    if not isinstance(cfg.get("pairedPeers"), dict):
+        cfg["pairedPeers"] = {}
+        changed = True
+    if changed:
+        try:
+            _write_profile_json("connect-config.json", cfg)
+        except OSError:
+            pass
+    return cfg
+
+
+def _lan_http_json(host: str, port: int, path: str, pin: str, body: dict | None = None, timeout: float = 3.5) -> dict:
+    url = f"http://{host}:{int(port)}{path}"
+    headers = {"X-Horizon-Pin": str(pin or ""), "Accept": "application/json"}
+    data = None
+    method = "GET"
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+        method = "POST"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 def write_profile_file(filename: str, content: str) -> None:
@@ -364,6 +429,146 @@ def handle_message(msg: dict) -> dict:
                     "instrumental": bool(best.get("instrumental")),
                 }
             return {"ok": False, "error": "Not found"}
+        except Exception as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "lanStatus":
+        cfg = _load_connect_cfg()
+        peers_doc = _read_profile_json("lan-peers.json", {"peers": []})
+        port_doc = _read_profile_json("lan-port.json", {"port": 45872})
+        paired = cfg.get("pairedPeers") or {}
+        peers_out = []
+        for p in peers_doc.get("peers") or []:
+            did = p.get("deviceId", "")
+            peers_out.append({
+                **p,
+                "paired": did in paired,
+            })
+        return {
+            "ok": True,
+            "enabled": bool(cfg.get("enabled", True)),
+            "deviceId": cfg["deviceId"],
+            "deviceName": cfg["deviceName"],
+            "pin": cfg["pin"],
+            "port": port_doc.get("port", 45872),
+            "peers": peers_out,
+        }
+
+    if action == "lanSetConfig":
+        cfg = _load_connect_cfg()
+        if isinstance(msg.get("enabled"), bool):
+            cfg["enabled"] = msg["enabled"]
+        if isinstance(msg.get("deviceName"), str) and msg["deviceName"].strip():
+            cfg["deviceName"] = msg["deviceName"].strip()[:40]
+        if msg.get("regeneratePin"):
+            cfg["pin"] = f"{secrets.randbelow(9000) + 1000}"
+        _write_profile_json("connect-config.json", cfg)
+        return {"ok": True, "enabled": cfg["enabled"], "deviceName": cfg["deviceName"], "pin": cfg["pin"]}
+
+    if action == "lanPairPeer":
+        did = str(msg.get("deviceId") or "").strip()
+        host = str(msg.get("host") or "").strip()
+        port = int(msg.get("port") or 45872)
+        pin = str(msg.get("pin") or "").strip()
+        name = str(msg.get("deviceName") or "Horizon Device").strip()
+        if not host or len(pin) != 4:
+            return {"ok": False, "error": "Enter the 4-digit PIN shown on that device"}
+        try:
+            res = _lan_http_json(host, port, "/api/status", pin)
+            if not res.get("ok"):
+                return {"ok": False, "error": res.get("error") or "Pairing rejected"}
+            cfg = _load_connect_cfg()
+            peer_id = str(res.get("deviceId") or did)
+            cfg.setdefault("pairedPeers", {})[peer_id] = {
+                "deviceId": peer_id,
+                "deviceName": res.get("deviceName") or name,
+                "host": host,
+                "port": port,
+                "pin": pin,
+            }
+            _write_profile_json("connect-config.json", cfg)
+            return {"ok": True, "peer": cfg["pairedPeers"][peer_id], "status": res}
+        except Exception as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "lanUnpairPeer":
+        did = str(msg.get("deviceId") or "").strip()
+        cfg = _load_connect_cfg()
+        if did and isinstance(cfg.get("pairedPeers"), dict):
+            cfg["pairedPeers"].pop(did, None)
+            _write_profile_json("connect-config.json", cfg)
+        return {"ok": True}
+
+    if action == "lanPeerStatus":
+        cfg = _load_connect_cfg()
+        did = str(msg.get("deviceId") or "").strip()
+        peer = (cfg.get("pairedPeers") or {}).get(did)
+        if not peer:
+            return {"ok": False, "error": "Peer not paired"}
+        host = str(msg.get("host") or peer.get("host") or "")
+        port = int(msg.get("port") or peer.get("port") or 45872)
+        try:
+            return _lan_http_json(host, port, "/api/status", peer.get("pin", ""), timeout=2.5)
+        except Exception as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "lanControlPeer":
+        cfg = _load_connect_cfg()
+        did = str(msg.get("deviceId") or "").strip()
+        peer = (cfg.get("pairedPeers") or {}).get(did)
+        if not peer:
+            return {"ok": False, "error": "Peer not paired"}
+        host = str(msg.get("host") or peer.get("host") or "")
+        port = int(msg.get("port") or peer.get("port") or 45872)
+        ctrl = str(msg.get("control") or "")
+        payload = {"action": ctrl}
+        if ctrl == "Seek":
+            payload["position"] = float(msg.get("position") or 0)
+        try:
+            return _lan_http_json(host, port, "/api/control", peer.get("pin", ""), body=payload, timeout=2.5)
+        except Exception as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "lanSaveLocalStats":
+        stats = msg.get("stats")
+        if isinstance(stats, dict):
+            _write_profile_json("local-stats.json", stats)
+        peer_stats = _read_profile_json("peer-stats.json", {})
+        return {"ok": True, "peerStats": peer_stats if isinstance(peer_stats, dict) else {}}
+
+    if action == "lanSyncStats":
+        cfg = _load_connect_cfg()
+        did = str(msg.get("deviceId") or "").strip()
+        peer = (cfg.get("pairedPeers") or {}).get(did)
+        if not peer:
+            return {"ok": False, "error": "Peer not paired"}
+        local_stats = msg.get("stats") if isinstance(msg.get("stats"), dict) else _read_profile_json("local-stats.json", {})
+        _write_profile_json("local-stats.json", local_stats)
+        host = str(msg.get("host") or peer.get("host") or "")
+        port = int(msg.get("port") or peer.get("port") or 45872)
+        try:
+            res = _lan_http_json(
+                host,
+                port,
+                "/api/stats/sync",
+                peer.get("pin", ""),
+                body={"deviceId": cfg["deviceId"], "deviceName": cfg["deviceName"], "stats": local_stats},
+                timeout=4.5,
+            )
+            if res.get("ok") and isinstance(res.get("stats"), dict):
+                peer_file_data = _read_profile_json("peer-stats.json", {})
+                if not isinstance(peer_file_data, dict):
+                    peer_file_data = {}
+                pid = str(res.get("deviceId") or did)
+                peer_file_data[pid] = {
+                    "deviceId": pid,
+                    "deviceName": res.get("deviceName") or peer.get("deviceName") or "Horizon Device",
+                    "syncedAt": time.time(),
+                    "stats": res["stats"],
+                }
+                _write_profile_json("peer-stats.json", peer_file_data)
+                return {"ok": True, "peerStats": peer_file_data}
+            return {"ok": False, "error": res.get("error") or "Sync failed"}
         except Exception as err:
             return {"ok": False, "error": str(err)}
 

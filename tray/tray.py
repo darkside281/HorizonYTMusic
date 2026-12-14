@@ -1252,6 +1252,18 @@ def main(argv: list[str] | None = None) -> int:
     popup = MiniPlayerPopup(args.pid or None, fallback_icon)
     lyrics_popup = LyricsPopup(args.pid or None)
 
+    lan_server = None
+    try:
+        from lan_sync import HorizonLanServer
+
+        lan_server = HorizonLanServer(
+            get_profile_dir(),
+            on_media_command=lambda m: send_mpris(m, args.pid or None),
+        )
+        lan_server.start()
+    except Exception:
+        lan_server = None
+
     tray = QSystemTrayIcon(load_icon(current_style["value"]), app)
     tray.setToolTip("Horizon YT Music")
 
@@ -1322,6 +1334,8 @@ def main(argv: list[str] | None = None) -> int:
                     os.kill(args.pid, signal.SIGTERM)
                 except OSError:
                     pass
+        if lan_server:
+            lan_server.stop()
         popup.hide()
         lyrics_popup.hide()
         tray.hide()
@@ -1358,6 +1372,8 @@ def main(argv: list[str] | None = None) -> int:
         tick_count["n"] += 1
         if tick_count["n"] % 4 == 0:
             if args.pid and not pid_alive(args.pid):
+                if lan_server:
+                    lan_server.stop()
                 popup.hide()
                 lyrics_popup.hide()
                 tray.hide()
