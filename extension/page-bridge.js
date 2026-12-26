@@ -110,7 +110,14 @@
     }
 
     const player = document.querySelector('#movie_player');
+    let videoId = '';
     if (player) {
+      if (typeof player.getVideoData === 'function') {
+        videoId = String(player.getVideoData()?.video_id || '').trim();
+      }
+      if (!videoId && typeof player.getPlayerResponse === 'function') {
+        videoId = String(player.getPlayerResponse()?.videoDetails?.videoId || '').trim();
+      }
       if (typeof player.getPlayerState === 'function') {
         playing = player.getPlayerState() === 1;
       }
@@ -127,10 +134,74 @@
         if (Number.isFinite(d) && d > 0) dur = d;
       }
     }
+    root.dataset.ytmdVideoId = videoId;
     root.dataset.ytmdPos = pos >= 0 ? String(pos) : '';
     root.dataset.ytmdDur = dur > 0 ? String(dur) : '';
     root.dataset.ytmdPlaying = playing ? '1' : '0';
   }
+
+  // Listen for preferred video quality changes from content.js
+  const QUALITY_ORDER = ['highres', 'hd2160', 'hd1440', 'hd1080', 'hd720', 'large', 'medium', 'small', 'tiny'];
+  let preferredQuality = 'auto';
+  let lastAppliedVideoId = '';
+
+  function applyPreferredQuality(force = false) {
+    if (!preferredQuality || preferredQuality === 'auto') return;
+    const player = document.querySelector('#movie_player');
+    if (!player) return;
+    const vid =
+      (typeof player.getVideoData === 'function' && player.getVideoData()?.video_id) ||
+      (typeof player.getPlayerResponse === 'function' && player.getPlayerResponse()?.videoDetails?.videoId) ||
+      '';
+    if (!force && vid && vid === lastAppliedVideoId) return;
+
+    const avail = typeof player.getAvailableQualityLevels === 'function' ? player.getAvailableQualityLevels() : [];
+    if (!Array.isArray(avail) || avail.length === 0) return;
+
+    const wantIdx = QUALITY_ORDER.indexOf(preferredQuality);
+    let chosen = avail.includes(preferredQuality) ? preferredQuality : '';
+    if (!chosen && wantIdx >= 0) {
+      // Pick closest available quality at or below requested resolution
+      for (let i = wantIdx; i < QUALITY_ORDER.length; i++) {
+        if (avail.includes(QUALITY_ORDER[i])) {
+          chosen = QUALITY_ORDER[i];
+          break;
+        }
+      }
+      // If all available are higher than requested, pick lowest available
+      if (!chosen) chosen = avail[avail.length - 1];
+    }
+    if (!chosen) return;
+
+    try {
+      if (typeof player.setPlaybackQualityRange === 'function') {
+        player.setPlaybackQualityRange(chosen, chosen);
+      }
+      if (typeof player.setPlaybackQuality === 'function') {
+        player.setPlaybackQuality(chosen);
+      }
+      if (vid) lastAppliedVideoId = vid;
+    } catch {}
+  }
+
+  window.addEventListener('ytmd-set-quality', (e) => {
+    const q = String(e?.detail || 'auto').trim();
+    preferredQuality = q || 'auto';
+    lastAppliedVideoId = '';
+    if (preferredQuality === 'auto') {
+      const player = document.querySelector('#movie_player');
+      try {
+        if (player && typeof player.setPlaybackQualityRange === 'function') {
+          player.setPlaybackQualityRange('tiny', 'highres');
+        }
+        if (player && typeof player.setPlaybackQuality === 'function') {
+          player.setPlaybackQuality('default');
+        }
+      } catch {}
+    } else {
+      applyPreferredQuality(true);
+    }
+  });
 
   // Listen for seek requests from content.js and route through #movie_player.seekTo
   window.addEventListener('ytmd-seek', (e) => {
@@ -148,6 +219,9 @@
     }
   });
 
-  setInterval(syncMetadata, 500);
+  setInterval(() => {
+    syncMetadata();
+    applyPreferredQuality(false);
+  }, 500);
   syncMetadata();
 })();

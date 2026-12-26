@@ -25,6 +25,10 @@
     playbackSpeed: 1.0,
     visualizer: false,
     autoDismissStillListening: true,
+    sponsorBlock: true,
+    sponsorBlockCategories: ['music_offtopic', 'intro', 'outro', 'sponsor', 'selfpromo'],
+    videoQuality: 'auto',
+    videoSize: 'default',
     autoFlattenBrowserEq: true,
     customTheme: {
       bg: '#0F172A',
@@ -57,6 +61,10 @@
   let updateCheckState = null;
   let updateCheckLoading = false;
   const lyricsCache = new Map();
+  const sponsorCache = new Map();
+  let currentSponsorVideoId = '';
+  let currentSponsorSegments = [];
+  const skippedSponsorUuids = new Map();
   const artistLogoCache = new Map();
   const artistLogoInFlight = new Set();
   let currentLyricsTrackKey = '';
@@ -80,6 +88,9 @@
   let lanPeerNowPlaying = {};
   let remoteBarMinimized = false;
   let remoteBarDismissedPeer = '';
+  let lyricsUseRemotePref = null; // null = Auto, true = Remote peer, false = This PC
+  let lastRemoteLyricsStatePush = 0;
+  let lastRemoteLyricsWasActive = false;
   let statsLoaded = false;
   let statsCurrentKey = '';
   let statsCurrentTrackSecs = 0;
@@ -352,7 +363,55 @@
     if (scalePct !== 100) {
       featureChunks.push(`ytmusic-app { zoom: ${(scalePct / 100).toFixed(2)} !important; }`);
     }
+    const vSize = config.videoSize || 'default';
+    if (vSize === 'compact') {
+      featureChunks.push(`
+        ytmusic-player-page #player.ytmusic-player-page,
+        ytmusic-player-page #song-video.ytmusic-player-page {
+          max-width: 440px !important;
+          max-height: 260px !important;
+          margin: 0 auto !important;
+        }
+      `);
+    } else if (vSize === 'large') {
+      featureChunks.push(`
+        ytmusic-player-page .main-panel.ytmusic-player-page {
+          flex: 1.45 !important;
+          max-width: 68vw !important;
+        }
+        ytmusic-player-page #player.ytmusic-player-page,
+        ytmusic-player-page #song-video.ytmusic-player-page {
+          max-width: 100% !important;
+          width: 100% !important;
+        }
+      `);
+    } else if (vSize === 'theater') {
+      featureChunks.push(`
+        ytmusic-player-page .content.ytmusic-player-page {
+          flex-direction: column !important;
+          align-items: center !important;
+        }
+        ytmusic-player-page .main-panel.ytmusic-player-page {
+          width: min(1280px, 90vw) !important;
+          max-width: 90vw !important;
+          flex: none !important;
+        }
+        ytmusic-player-page #player.ytmusic-player-page,
+        ytmusic-player-page #song-video.ytmusic-player-page {
+          width: 100% !important;
+          max-width: 100% !important;
+          aspect-ratio: 16 / 9 !important;
+        }
+        ytmusic-player-page .side-panel.ytmusic-player-page {
+          width: min(1280px, 90vw) !important;
+          max-width: 90vw !important;
+          margin-left: 0 !important;
+          margin-top: 16px !important;
+        }
+      `);
+    }
     ensureStyleTag('ytmd-options-style').textContent = featureChunks.join('\n');
+    window.dispatchEvent(new CustomEvent('ytmd-set-quality', { detail: config.videoQuality || 'auto' }));
 
     updateNowPlayingPanel();
 
@@ -476,6 +535,91 @@
     return url.replace(/=w\d+-h\d+/i, '=w544-h544');
   }
 
+  const SPONSOR_CATEGORY_LABELS = {
+    music_offtopic: 'Non-Music Section',
+    intro: 'Intro / Silence',
+    outro: 'Outro / Credits',
+    sponsor: 'Sponsor',
+    selfpromo: 'Self-Promo',
+  };
+
+  async function ensureSponsorSegmentsForCurrentTrack() {
+    if (config.sponsorBlock === false) return;
+    const videoId = (document.documentElement.dataset?.ytmdVideoId || '').trim();
+    if (!videoId || videoId === currentSponsorVideoId) return;
+    currentSponsorVideoId = videoId;
+    currentSponsorSegments = [];
+    skippedSponsorUuids.clear();
+
+    if (sponsorCache.has(videoId)) {
+      currentSponsorSegments = sponsorCache.get(videoId) || [];
+      return;
+    }
+
+    try {
+      const allCats = ['music_offtopic', 'intro', 'outro', 'sponsor', 'selfpromo'];
+      let res = await chrome.runtime.sendMessage({
+        type: 'easyEffects',
+        payload: { action: 'fetchSponsorSegments', videoId, categories: allCats },
+      });
+      if (!res?.ok) {
+        res = await chrome.runtime.sendMessage({
+          type: 'fetchSponsorSegments',
+          videoId,
+          categories: allCats,
+        });
+      }
+      if (currentSponsorVideoId !== videoId) return;
+      const segs = res?.ok && Array.isArray(res.segments) ? res.segments : [];
+      sponsorCache.set(videoId, segs);
+      if (sponsorCache.size > 60) {
+        sponsorCache.delete(sponsorCache.keys().next().value);
+      }
+      currentSponsorSegments = segs;
+    } catch {
+      if (currentSponsorVideoId === videoId) currentSponsorSegments = [];
+    }
+  }
+
+  function checkAndSkipSponsorSegment() {
+    if (config.sponsorBlock === false || !currentSponsorSegments.length) return;
+    const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+    if (!video || video.paused || video.ended) return;
+
+    const { posSec, durSec } = getLivePlaybackTime(video);
+    if (!Number.isFinite(posSec) || posSec < 0) return;
+
+    const enabledCats = new Set(
+      Array.isArray(config.sponsorBlockCategories) && config.sponsorBlockCategories.length
+        ? config.sponsorBlockCategories
+        : ['music_offtopic', 'intro', 'outro', 'sponsor', 'selfpromo']
+    );
+
+    const now = Date.now();
+    for (const seg of currentSponsorSegments) {
+      if (!enabledCats.has(seg.category)) continue;
+      if (posSec >= seg.start && posSec < seg.end - 0.6) {
+        const lastSkip = skippedSponsorUuids.get(seg.uuid) || 0;
+        if (now - lastSkip < 4000) continue;
+        skippedSponsorUuids.set(seg.uuid, now);
+
+        const skipLen = Math.max(1, Math.round(seg.end - posSec));
+        const label = SPONSOR_CATEGORY_LABELS[seg.category] || 'Non-Music';
+        if (durSec > 0 && seg.end >= durSec - 1.5) {
+          const nextBtn = document.querySelector('ytmusic-player-bar .next-button, .next-button');
+          if (nextBtn) {
+            nextBtn.click();
+            showToast(`⏭ Skipped ${label} (${skipLen}s)`);
+            return;
+          }
+        }
+        window.dispatchEvent(new CustomEvent('ytmd-seek', { detail: seg.end }));
+        showToast(`⏭ Skipped ${label} (${skipLen}s)`);
+        return;
+      }
+    }
+  }
+
   function parseLRC(lrcText) {
     if (!lrcText || typeof lrcText !== 'string') return [];
     const lines = [];
@@ -515,6 +659,186 @@
         },
       })
       .catch(() => {});
+  }
+
+  function getActiveRemotePeer() {
+    const peers = (lanConnectState?.peers || []).filter((p) => p.paired);
+    let activePeer = peers.find((p) => lanPeerNowPlaying[p.deviceId]?.playing && lanPeerNowPlaying[p.deviceId]?.title);
+    if (!activePeer) {
+      activePeer = peers.find((p) => lanPeerNowPlaying[p.deviceId]?.title);
+    }
+    if (!activePeer) return null;
+    const np = lanPeerNowPlaying[activePeer.deviceId];
+    return np?.title ? { peer: activePeer, np } : null;
+  }
+
+  function getEffectiveLyricsSource() {
+    const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+    const localInfo = getNowPlayingInfo();
+    const { posSec: localPos, durSec: localDur } = getLivePlaybackTime(video);
+    const localPlaying = !!(video && !video.paused && !video.ended);
+    const remote = getActiveRemotePeer();
+
+    const useRemote =
+      remote !== null &&
+      (lyricsUseRemotePref === true ||
+        (lyricsUseRemotePref === null && !localPlaying && (!!remote.np.playing || !localInfo.title)));
+
+    if (useRemote) {
+      const { pos, dur } = getPeerLivePos(remote.np);
+      return {
+        isRemote: true,
+        peer: remote.peer,
+        np: remote.np,
+        title: remote.np.title || '',
+        artist: remote.np.artist || '',
+        artworkUrl: remote.np.art_url || '',
+        playing: !!remote.np.playing,
+        posSec: pos,
+        durSec: dur,
+      };
+    }
+
+    return {
+      isRemote: false,
+      peer: null,
+      np: null,
+      title: localInfo.title || '',
+      artist: localInfo.artist || '',
+      artworkUrl: localInfo.artworkUrl || '',
+      playing: localPlaying,
+      posSec: localPos,
+      durSec: localDur,
+    };
+  }
+
+  function pushRemoteLyricsStateToPopout(force = false) {
+    const src = getEffectiveLyricsSource();
+    const now = Date.now();
+    if (!src.isRemote) {
+      if (lastRemoteLyricsWasActive || force) {
+        lastRemoteLyricsWasActive = false;
+        lastRemoteLyricsStatePush = now;
+        chrome.runtime
+          .sendMessage({
+            type: 'easyEffects',
+            payload: { action: 'updateRemoteLyricsState', active: false },
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+    if (!force && now - lastRemoteLyricsStatePush < 900) return;
+    lastRemoteLyricsWasActive = true;
+    lastRemoteLyricsStatePush = now;
+    chrome.runtime
+      .sendMessage({
+        type: 'easyEffects',
+        payload: {
+          action: 'updateRemoteLyricsState',
+          active: true,
+          title: src.title,
+          artist: src.artist,
+          deviceName: src.peer?.deviceName || 'Remote',
+          playing: src.playing,
+          position: src.posSec,
+          duration: src.durSec,
+        },
+      })
+      .catch(() => {});
+  }
+
+  async function seekEffectiveLyricsSource(targetSec) {
+    const src = getEffectiveLyricsSource();
+    if (src.isRemote && src.peer) {
+      await chrome.runtime
+        .sendMessage({
+          type: 'easyEffects',
+          payload: {
+            action: 'lanControlPeer',
+            deviceId: src.peer.deviceId,
+            host: src.peer.host,
+            port: src.peer.port,
+            control: 'Seek',
+            position: targetSec,
+          },
+        })
+        .catch(() => {});
+      if (src.np) {
+        src.np.position = targetSec;
+        src.np._basePos = targetSec;
+        src.np._receivedAtPerf = performance.now();
+        src.np.updated_at = Date.now() / 1000;
+      }
+      lastActiveLyricIdx = -2;
+      highlightActiveLyricLine();
+      updateRemoteBarUI();
+      pushRemoteLyricsStateToPopout(true);
+      showToast(`Jumped ${src.peer.deviceName} to ${formatClock(targetSec)}`);
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('ytmd-seek', { detail: targetSec }));
+    showToast(`Jumped to ${formatClock(targetSec)}`);
+  }
+
+  function renderLyricsSourceSwitcher() {
+    const row = document.querySelector('#ytmd-now-playing-panel .ytmd-lyrics-source-row');
+    if (!row) return;
+    const remote = getActiveRemotePeer();
+    if (!remote) {
+      row.style.display = 'none';
+      while (row.firstChild) row.removeChild(row.firstChild);
+      return;
+    }
+    const src = getEffectiveLyricsSource();
+    const stateKey = `${src.isRemote ? 'R' : 'L'}::${remote.peer.deviceId}::${remote.peer.deviceName}::${remote.np.playing ? 1 : 0}`;
+    if (row.dataset.stateKey === stateKey) return;
+    row.dataset.stateKey = stateKey;
+    row.style.display = 'flex';
+    while (row.firstChild) row.removeChild(row.firstChild);
+
+    row.appendChild(
+      el('button', {
+        className: `ytmd-chip${!src.isRemote ? ' active' : ''}`,
+        textContent: 'This PC',
+        style: { fontSize: '11px', padding: '3px 8px' },
+        onClick: () => {
+          lyricsUseRemotePref = false;
+          row.dataset.stateKey = '';
+          syncEffectiveLyrics(true);
+          updateNowPlayingPanel();
+          updateAmbientOverlay();
+        },
+      })
+    );
+    row.appendChild(
+      el('button', {
+        className: `ytmd-chip${src.isRemote ? ' active' : ''}`,
+        textContent: remote.np.playing ? `${remote.peer.deviceName} · Live` : remote.peer.deviceName,
+        style: { fontSize: '11px', padding: '3px 8px' },
+        onClick: () => {
+          lyricsUseRemotePref = true;
+          row.dataset.stateKey = '';
+          syncEffectiveLyrics(true);
+          updateNowPlayingPanel();
+          updateAmbientOverlay();
+        },
+      })
+    );
+  }
+
+  function syncEffectiveLyrics(forceUi = false) {
+    renderLyricsSourceSwitcher();
+    const src = getEffectiveLyricsSource();
+    if (src.title) {
+      ensureLyricsForTrack(src.title, src.artist, src.durSec);
+    }
+    if (forceUi) {
+      lastActiveLyricIdx = -2;
+      renderSyncedLyricsContainers(true);
+    }
+    highlightActiveLyricLine();
+    pushRemoteLyricsStateToPopout(forceUi);
   }
 
   async function ensureLyricsForTrack(title, artist, duration) {
@@ -592,8 +916,7 @@
             textContent: line.text,
             title: `Jump to ${formatClock(line.time)}`,
             onClick: () => {
-              window.dispatchEvent(new CustomEvent('ytmd-seek', { detail: line.time }));
-              showToast(`Jumped to ${formatClock(line.time)}`);
+              seekEffectiveLyricsSource(line.time);
             },
           })
         );
@@ -628,7 +951,12 @@
         }
       }
       if (npBadge) {
-        npBadge.textContent = currentLyricsData?.lines?.length ? 'LRCLIB SYNC' : currentLyricsData?.plain ? 'PLAIN' : 'LRCLIB';
+        const src = getEffectiveLyricsSource();
+        if (src.isRemote && src.peer && currentLyricsData?.lines?.length) {
+          npBadge.textContent = `${src.peer.deviceName.toUpperCase()} SYNC`;
+        } else {
+          npBadge.textContent = currentLyricsData?.lines?.length ? 'LRCLIB SYNC' : currentLyricsData?.plain ? 'PLAIN' : 'LRCLIB';
+        }
       }
       if (ambBox && config.syncedLyrics && currentLyricsData && (currentLyricsData.lines?.length || currentLyricsData.plain || currentLyricsData.instrumental)) {
         renderSyncedLyricsInto(ambBox, currentLyricsData, false);
@@ -642,8 +970,8 @@
 
   function highlightActiveLyricLine() {
     if (!config.syncedLyrics || !currentLyricsData?.lines?.length) return;
-    const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
-    const { posSec } = getLivePlaybackTime(video);
+    const src = getEffectiveLyricsSource();
+    const posSec = src.posSec;
     const lines = currentLyricsData.lines;
     let activeIdx = -1;
     for (let i = 0; i < lines.length; i++) {
@@ -976,14 +1304,16 @@
   function getPeerLivePos(np) {
     if (!np) return { pos: 0, dur: 0 };
     const dur = Number(np.duration || 0);
-    let pos = Number(np.position || 0);
-    const updatedAt = Number(np.updated_at || 0);
-    if (np.playing && updatedAt > 0) {
-      const delta = Math.max(0, Math.min(8, Date.now() / 1000 - updatedAt));
+    let pos = Number(typeof np._basePos === 'number' ? np._basePos : np.position || 0);
+    if (np.playing && typeof np._receivedAtPerf === 'number') {
+      const elapsedSec = Math.max(0, (performance.now() - np._receivedAtPerf) / 1000);
+      pos += elapsedSec;
+    } else if (np.playing && Number(np.updated_at || 0) > 0) {
+      const delta = Math.max(0, Math.min(15, Date.now() / 1000 - Number(np.updated_at)));
       pos += delta;
     }
     if (dur > 0) pos = Math.min(pos, dur);
-    return { pos, dur };
+    return { pos: Math.max(0, pos), dur };
   }
 
   async function handoffPeerToThisPC(peer) {
@@ -1189,8 +1519,12 @@
           payload: { action: 'lanControlPeer', deviceId: activePeer.deviceId, host: activePeer.host, port: activePeer.port, control: 'Seek', position: target },
         });
         np.position = target;
+        np._basePos = target;
+        np._receivedAtPerf = performance.now();
         np.updated_at = Date.now() / 1000;
         updateRemoteBarUI();
+        highlightActiveLyricLine();
+        pushRemoteLyricsStateToPopout(true);
       },
     });
 
@@ -1225,6 +1559,20 @@
         el('button', { className: 'ytmd-chip', textContent: '⏮', title: 'Previous', onClick: () => sendCtrl('Previous') }),
         el('button', { className: 'ytmd-chip active', textContent: np.playing ? '⏸' : '▶', title: 'Play / Pause', onClick: () => sendCtrl('PlayPause') }),
         el('button', { className: 'ytmd-chip', textContent: '⏭', title: 'Next', onClick: () => sendCtrl('Next') }),
+        el('button', {
+          className: 'ytmd-chip',
+          textContent: '♪ Lyrics',
+          title: 'Show live synced lyrics for this remote device',
+          onClick: () => {
+            lyricsUseRemotePref = true;
+            if (config.layoutMode !== 'spotify') {
+              saveConfig({ layoutMode: 'spotify', zenMode: false });
+            }
+            syncEffectiveLyrics(true);
+            updateNowPlayingPanel();
+            showToast(`Synced lyrics following ${activePeer.deviceName}`);
+          },
+        }),
         el('button', {
           className: 'ytmd-chip',
           textContent: 'Play Here',
@@ -1270,14 +1618,29 @@
             payload: { action: 'lanPeerStatus', deviceId: p.deviceId, host: p.host, port: p.port },
           });
           if (st?.ok) {
-            lanPeerNowPlaying[p.deviceId] = st.nowPlaying || {};
-            if (st.nowPlaying?.playing && remoteBarDismissedPeer === p.deviceId) {
+            const np = st.nowPlaying || {};
+            const rawPos = Math.max(0, Number(np.position || 0));
+            const dur = Math.max(0, Number(np.duration || 0));
+            const updatedAt = Number(np.updated_at || 0);
+            let ageSec = 0;
+            if (np.playing && updatedAt > 1e9) {
+              const diff = Date.now() / 1000 - updatedAt;
+              if (diff >= 0 && diff <= 15) ageSec = diff;
+            }
+            const basePos = dur > 0 ? Math.min(dur, rawPos + ageSec) : rawPos + ageSec;
+            lanPeerNowPlaying[p.deviceId] = {
+              ...np,
+              _basePos: basePos,
+              _receivedAtPerf: performance.now(),
+            };
+            if (np.playing && remoteBarDismissedPeer === p.deviceId) {
               remoteBarDismissedPeer = '';
             }
           }
         } catch {}
       }
       updateRemoteBarUI();
+      syncEffectiveLyrics(false);
     } catch {}
   }
 
@@ -1296,7 +1659,11 @@
     panel.classList.toggle('visible', shouldShow);
     if (!shouldShow) return;
 
-    const info = getNowPlayingInfo();
+    const src = getEffectiveLyricsSource();
+    const info = src.isRemote
+      ? { title: src.title, artist: src.artist, artworkUrl: src.artworkUrl }
+      : getNowPlayingInfo();
+    renderLyricsSourceSwitcher();
     const artEl = panel.querySelector('.ytmd-np-art');
     const titleEl = panel.querySelector('.ytmd-np-title');
     const artistEl = panel.querySelector('.ytmd-np-artist');
@@ -1333,7 +1700,10 @@
     const overlay = document.getElementById('ytmd-ambient-overlay');
     if (!overlay || !overlay.classList.contains('open')) return;
 
-    const info = getNowPlayingInfo();
+    const src = getEffectiveLyricsSource();
+    const info = src.isRemote
+      ? { title: src.title, artist: src.artist, artworkUrl: src.artworkUrl }
+      : getNowPlayingInfo();
     const hiRes = getHiResArtwork(info.artworkUrl);
     const bg = document.getElementById('ytmd-ambient-bg');
     const art = overlay.querySelector('.ytmd-ambient-art');
@@ -1350,11 +1720,11 @@
     if (title) title.textContent = info.title || 'Horizon YT Music';
     renderArtistTextOrLogo(artist, info.artist, 'ytmd-ambient-artist-logo', 'Pick a song to start listening');
 
-    const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
-    const playing = !!(video && !video.paused && !video.ended);
+    const playing = src.playing;
     if (playBtn) playBtn.textContent = playing ? '⏸' : '▶';
 
-    const { posSec: cur, durSec: total } = getLivePlaybackTime(video);
+    const cur = src.posSec;
+    const total = src.durSec;
     if (elap) elap.textContent = formatClock(cur);
     if (dur) dur.textContent = formatClock(total);
     if (fill) fill.style.width = total > 0 ? `${Math.min(100, (cur / total) * 100).toFixed(1)}%` : '0%';
@@ -1594,12 +1964,11 @@
       processPendingHandoff();
       if (info.title) {
         const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
-        const { durSec } = getLivePlaybackTime(v);
         const playingNow = !!(v && !v.paused && !v.ended);
         recordListeningTick(info, playingNow);
-        ensureLyricsForTrack(info.title, info.artist, durSec);
-        highlightActiveLyricLine();
+        ensureSponsorSegmentsForCurrentTrack();
       }
+      syncEffectiveLyrics(false);
 
       // Dynamic album-art color extraction
       if (info.artworkUrl && info.artworkUrl !== lastArtworkUrl) {
@@ -2116,6 +2485,64 @@
       ])
     );
 
+    // SponsorBlock (Auto-Skip Non-Music Intros, Skits & Outros)
+    const sbEnabled = config.sponsorBlock !== false;
+    const sbCats = Array.isArray(config.sponsorBlockCategories)
+      ? config.sponsorBlockCategories
+      : ['music_offtopic', 'intro', 'outro', 'sponsor', 'selfpromo'];
+
+    const sbSection = el('div', { className: 'ytmd-section' }, [
+      el('div', { className: 'ytmd-section-label' }, [
+        el('span', { textContent: 'SponsorBlock (Non-Music Skipper)' }),
+        el('span', {
+          className: 'ytmd-slider-value',
+          textContent: sbEnabled
+            ? currentSponsorSegments.length
+              ? `${currentSponsorSegments.length} seg(s) on track`
+              : 'Active'
+            : 'Off',
+        }),
+      ]),
+      makeToggle('Auto-skip non-music intros, skits & outros', sbEnabled, (checked) => {
+        saveConfig({ sponsorBlock: checked });
+        if (checked) {
+          currentSponsorVideoId = '';
+          ensureSponsorSegmentsForCurrentTrack();
+        }
+        showToast(checked ? 'SponsorBlock: ON' : 'SponsorBlock: OFF');
+        rerender();
+      }),
+    ]);
+
+    if (sbEnabled) {
+      const catDefs = [
+        { id: 'music_offtopic', label: 'Non-Music' },
+        { id: 'intro', label: 'Intro' },
+        { id: 'outro', label: 'Outro' },
+        { id: 'sponsor', label: 'Sponsor' },
+        { id: 'selfpromo', label: 'Self-Promo' },
+      ];
+      sbSection.appendChild(
+        el(
+          'div',
+          { className: 'ytmd-chip-row' },
+          catDefs.map((cat) => {
+            const active = sbCats.includes(cat.id);
+            return el('button', {
+              className: `ytmd-chip${active ? ' active' : ''}`,
+              textContent: cat.label,
+              onClick: () => {
+                const next = active ? sbCats.filter((c) => c !== cat.id) : [...sbCats, cat.id];
+                saveConfig({ sponsorBlockCategories: next });
+                rerender();
+              },
+            });
+          })
+        )
+      );
+    }
+    container.appendChild(sbSection);
+
     // Auto-dismiss Still Listening
     container.appendChild(
       makeToggle('Auto-dismiss "Still listening?"', config.autoDismissStillListening, (checked) =>
@@ -2284,6 +2711,68 @@
       );
     }
     container.appendChild(progSection);
+
+    // Music Video Resolution & Size
+    const qualityOptions = [
+      { id: 'auto', label: 'Auto' },
+      { id: 'hd2160', label: '2160p (4K)' },
+      { id: 'hd1440', label: '1440p' },
+      { id: 'hd1080', label: '1080p' },
+      { id: 'hd720', label: '720p' },
+      { id: 'large', label: '480p' },
+      { id: 'medium', label: '360p' },
+    ];
+    const videoSizeOptions = [
+      { id: 'compact', label: 'Compact' },
+      { id: 'default', label: 'Default' },
+      { id: 'large', label: 'Large' },
+      { id: 'theater', label: 'Theater / Wide' },
+    ];
+    container.appendChild(
+      el('div', { className: 'ytmd-section' }, [
+        el('div', { className: 'ytmd-section-label', textContent: 'Music Video Resolution' }),
+        el(
+          'div',
+          { className: 'ytmd-chip-row' },
+          qualityOptions.map((opt) =>
+            el('button', {
+              className: `ytmd-chip${(config.videoQuality || 'auto') === opt.id ? ' active' : ''}`,
+              textContent: opt.label,
+              onClick: () => {
+                saveConfig({ videoQuality: opt.id });
+                window.dispatchEvent(new CustomEvent('ytmd-set-quality', { detail: opt.id }));
+                showToast(`Video Resolution: ${opt.label}`);
+                rerender();
+              },
+            })
+          )
+        ),
+        el('div', {
+          className: 'ytmd-theme-card-desc',
+          textContent: 'Automatically picks the closest available resolution at or below your choice for music videos.',
+        }),
+      ])
+    );
+    container.appendChild(
+      el('div', { className: 'ytmd-section' }, [
+        el('div', { className: 'ytmd-section-label', textContent: 'Music Video Size (Player Page)' }),
+        el(
+          'div',
+          { className: 'ytmd-chip-row' },
+          videoSizeOptions.map((opt) =>
+            el('button', {
+              className: `ytmd-chip${(config.videoSize || 'default') === opt.id ? ' active' : ''}`,
+              textContent: opt.label,
+              onClick: () => {
+                saveConfig({ videoSize: opt.id });
+                showToast(`Video Size: ${opt.label}`);
+                rerender();
+              },
+            })
+          )
+        ),
+      ])
+    );
     container.appendChild(toggles);
 
     // Custom Accent Color Picker
@@ -3568,6 +4057,19 @@
         },
       },
       {
+        label: 'Toggle SponsorBlock (Skip Non-Music Sections)',
+        cat: 'Audio',
+        run: () => {
+          const next = config.sponsorBlock === false;
+          saveConfig({ sponsorBlock: next });
+          if (next) {
+            currentSponsorVideoId = '';
+            ensureSponsorSegmentsForCurrentTrack();
+          }
+          showToast(`SponsorBlock: ${next ? 'ON' : 'OFF'}`);
+        },
+      },
+      {
         label: 'Toggle Volume Normalization',
         cat: 'Audio',
         run: () => {
@@ -4055,6 +4557,10 @@
           el('span', { textContent: 'Synced Lyrics' }),
           el('span', { className: 'ytmd-lyrics-badge', textContent: 'LRCLIB' }),
         ]),
+        el('div', {
+          className: 'ytmd-lyrics-source-row',
+          style: { display: 'none', gap: '6px', marginBottom: '8px', flexWrap: 'wrap' },
+        }),
         el('div', { className: 'ytmd-np-lyrics-box', textContent: 'Play a song to load synced lyrics.' }),
       ]),
     ]);
@@ -4093,9 +4599,45 @@
           el('div', { className: 'ytmd-ambient-artist', textContent: 'Pick a song to start listening' }),
           el('div', { className: 'ytmd-ambient-prog-row' }, [
             el('span', { className: 'ytmd-ambient-elapsed', textContent: '0:00' }),
-            el('div', { className: 'ytmd-ambient-prog-track' }, [
-              el('div', { className: 'ytmd-ambient-prog-fill' }),
-            ]),
+            (() => {
+              let dragging = false;
+              const seekFromEvent = (e) => {
+                const track = e.currentTarget;
+                const rect = track.getBoundingClientRect();
+                if (!rect || rect.width <= 0) return;
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                const { durSec } = getLivePlaybackTime(video);
+                if (durSec > 0) {
+                  const target = ratio * durSec;
+                  window.dispatchEvent(new CustomEvent('ytmd-seek', { detail: target }));
+                  const fill = track.querySelector('.ytmd-ambient-prog-fill');
+                  if (fill) fill.style.width = `${(ratio * 100).toFixed(1)}%`;
+                  const elap = track.parentElement?.querySelector('.ytmd-ambient-elapsed');
+                  if (elap) elap.textContent = formatClock(target);
+                }
+              };
+              return el(
+                'div',
+                {
+                  className: 'ytmd-ambient-prog-track',
+                  title: 'Click or drag to seek',
+                  style: { cursor: 'pointer', padding: '5px 0', backgroundClip: 'content-box', height: '15px', boxSizing: 'border-box' },
+                  onPointerdown: (e) => {
+                    dragging = true;
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    seekFromEvent(e);
+                  },
+                  onPointermove: (e) => {
+                    if (dragging) seekFromEvent(e);
+                  },
+                  onPointerup: () => {
+                    dragging = false;
+                  },
+                },
+                [el('div', { className: 'ytmd-ambient-prog-fill' })]
+              );
+            })(),
             el('span', { className: 'ytmd-ambient-duration', textContent: '0:00' }),
           ]),
           el('div', { className: 'ytmd-ambient-controls' }, [
@@ -4212,9 +4754,10 @@
     setInterval(() => {
       highlightActiveLyricLine();
       applyProgressBarStyle();
+      checkAndSkipSponsorSegment();
     }, 250);
-    setInterval(pollPairedLanPeers, 3500);
-    setTimeout(pollPairedLanPeers, 1500);
+    setInterval(pollPairedLanPeers, 1500);
+    setTimeout(pollPairedLanPeers, 1200);
 
     if (window.YTM_AUDIO) {
       window.YTM_AUDIO.onSleepTimerChange((status) => {

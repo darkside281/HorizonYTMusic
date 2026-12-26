@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -343,6 +344,63 @@ def handle_message(msg: dict) -> dict:
             return {"ok": True}
         except OSError as err:
             return {"ok": False, "error": str(err)}
+
+    if action == "updateRemoteLyricsState":
+        try:
+            payload = {
+                "active": bool(msg.get("active")),
+                "title": str(msg.get("title") or ""),
+                "artist": str(msg.get("artist") or ""),
+                "deviceName": str(msg.get("deviceName") or ""),
+                "playing": bool(msg.get("playing")),
+                "position": float(msg.get("position") or 0.0),
+                "duration": float(msg.get("duration") or 0.0),
+                "updated_at": time.time(),
+            }
+            write_profile_file("remote-lyrics-state.json", json.dumps(payload))
+            return {"ok": True}
+        except (OSError, ValueError, TypeError) as err:
+            return {"ok": False, "error": str(err)}
+
+    if action == "fetchSponsorSegments":
+        video_id = str(msg.get("videoId") or "").strip()
+        if not video_id or not re.match(r"^[A-Za-z0-9_-]{6,16}$", video_id):
+            return {"ok": False, "segments": [], "error": "Invalid videoId"}
+        categories = msg.get("categories")
+        if not isinstance(categories, list) or not categories:
+            categories = ["music_offtopic", "intro", "outro", "sponsor", "selfpromo"]
+        try:
+            params = urllib.parse.urlencode({
+                "videoID": video_id,
+                "categories": json.dumps(categories),
+            })
+            url = f"https://sponsor.ajay.app/api/skipSegments?{params}"
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "Horizon-YT-Music/2.7.0 (https://github.com/darkside281/HorizonYTMusic)"},
+            )
+            with urllib.request.urlopen(req, timeout=4.5) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            segs = []
+            if isinstance(raw, list):
+                for item in raw:
+                    seg = item.get("segment")
+                    if isinstance(seg, list) and len(seg) == 2:
+                        start_s, end_s = float(seg[0]), float(seg[1])
+                        if end_s > start_s + 0.5:
+                            segs.append({
+                                "start": start_s,
+                                "end": end_s,
+                                "category": str(item.get("category") or "music_offtopic"),
+                                "uuid": str(item.get("UUID") or f"{start_s:.1f}-{end_s:.1f}"),
+                            })
+            return {"ok": True, "segments": segs}
+        except urllib.error.HTTPError as http_err:
+            if http_err.code == 404:
+                return {"ok": True, "segments": []}
+            return {"ok": False, "segments": [], "error": f"HTTP {http_err.code}"}
+        except Exception as err:
+            return {"ok": False, "segments": [], "error": str(err)}
 
     if action == "fetchArtistLogo":
         artist = str(msg.get("artist") or "").strip()

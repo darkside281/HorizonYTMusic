@@ -50,6 +50,52 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === 'fetchSponsorSegments') {
+    (async () => {
+      const videoId = String(message.videoId || '').trim();
+      const categories =
+        Array.isArray(message.categories) && message.categories.length
+          ? message.categories
+          : ['music_offtopic', 'intro', 'outro', 'sponsor', 'selfpromo'];
+      if (!videoId) {
+        sendResponse({ ok: false, segments: [] });
+        return;
+      }
+      const nativeRes = await queryEasyEffects({ action: 'fetchSponsorSegments', videoId, categories });
+      if (nativeRes?.ok) {
+        sendResponse(nativeRes);
+        return;
+      }
+      try {
+        const params = new URLSearchParams({ videoID: videoId, categories: JSON.stringify(categories) });
+        const res = await fetch(`https://sponsor.ajay.app/api/skipSegments?${params.toString()}`);
+        if (res.status === 404) {
+          sendResponse({ ok: true, segments: [] });
+          return;
+        }
+        if (!res.ok) {
+          sendResponse({ ok: false, segments: [], error: `HTTP ${res.status}` });
+          return;
+        }
+        const raw = await res.json();
+        const segments = Array.isArray(raw)
+          ? raw
+              .filter((it) => Array.isArray(it?.segment) && it.segment.length === 2 && it.segment[1] > it.segment[0] + 0.5)
+              .map((it) => ({
+                start: Number(it.segment[0]),
+                end: Number(it.segment[1]),
+                category: String(it.category || 'music_offtopic'),
+                uuid: String(it.UUID || `${it.segment[0]}-${it.segment[1]}`),
+              }))
+          : [];
+        sendResponse({ ok: true, segments });
+      } catch (err) {
+        sendResponse({ ok: false, segments: [], error: String(err) });
+      }
+    })();
+    return true;
+  }
+
   if (message?.type === 'fetchLyrics') {
     (async () => {
       const title = String(message.title || '').trim();
